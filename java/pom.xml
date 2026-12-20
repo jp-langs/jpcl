@@ -16,7 +16,7 @@ SPDX-License-Identifier: MIT
 
     <name>jpcl</name>
     <description>A hybrid JSON/TOML configuration language (.jp files)</description>
-    <url>https://jpcl.has-a.wiki</url>
+    <url>https://jpcl.is-a.wiki</url>
 
     <licenses>
         <license>

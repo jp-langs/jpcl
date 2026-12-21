@@ -29,6 +29,9 @@ jobs:
         run: |
           dotnet pack 'c#/Jpcl/Jpcl.csproj' --configuration Release --output artifacts
           dotnet pack 'c#/Jpcl.Cli/Jpcl.Cli.csproj' --configuration Release --output artifacts
+          for tool in jpcli jptui; do
+            dotnet pack 'c#/Jpcl.Cli/Jpcl.Cli.csproj' --configuration Release --output artifacts -p:ToolCommandName="$tool"
+          done
       - name: Check the packaged CLI
         run: |
           version=$(dotnet msbuild 'c#/Jpcl.Cli/Jpcl.Cli.csproj' -getProperty:Version)
@@ -43,3 +46,14 @@ jobs:
           dotnet tool install Jpcl.Cli --version "$version" --tool-path "$RUNNER_TEMP/jpcl-tools" --configfile artifacts/NuGet.Config
           "$RUNNER_TEMP/jpcl-tools/jpcl" --version
           "$RUNNER_TEMP/jpcl-tools/jpcl" check go/data/servers.example.jp
+
+          for tool in jpcli jptui; do
+            dotnet tool install "Jpcl.$tool" --version "$version" --tool-path "$RUNNER_TEMP/jpcl-tools" --configfile artifacts/NuGet.Config
+          done
+          export PATH="$RUNNER_TEMP/jpcl-tools:$PATH"
+          jptui --help
+          printf '[app]\nport: 80\n' > app.jp
+          jpcli set -w app.jp app.port 90
+          for format in ini yaml toml json; do
+            test "$(jpcli "to-$format" app.jp | jpcli "from-$format" - | jpcli get - app.port)" = 90
+          done

@@ -26,6 +26,36 @@ builds:
     ldflags:
       - -s -w -X github.com/jpcl-lang/jpcl/go/v2.Version={{ .Version }}
 
+  - id: jpcli
+    main: ./cmd/jpcli
+    binary: jpcli
+    env:
+      - CGO_ENABLED=0
+    goos:
+      - linux
+      - darwin
+      - windows
+    goarch:
+      - amd64
+      - arm64
+    ldflags:
+      - -s -w -X github.com/jpcl-lang/jpcl/go/v2.Version={{ .Version }}
+
+  - id: jptui
+    main: ./cmd/jptui
+    binary: jptui
+    env:
+      - CGO_ENABLED=0
+    goos:
+      - linux
+      - darwin
+      - windows
+    goarch:
+      - amd64
+      - arm64
+    ldflags:
+      - -s -w -X github.com/jpcl-lang/jpcl/go/v2.Version={{ .Version }}
+
 archives:
   - id: jpcl
     formats: [tar.gz]

@@ -18,7 +18,10 @@ internal static class Program
           get [-r|--raw] file path
           to-json [-o|--output FILE] [--indent N] file
           from-json [-o|--output FILE] [--indent N] [--width N] [--sort-keys] file
-          tui         open the interactive dashboard
+          set [-w|--write] [-r|--raw] file path json-value
+          to-yaml | to-ini | to-toml [-o FILE] file
+          from-yaml | from-ini | from-toml [-o FILE] file
+          tui         open the interactive editor
         Use '-' for stdin. 'format' is an alias for 'fmt'.
         """;
 
@@ -27,7 +30,11 @@ internal static class Program
         Console.InputEncoding = Encoding.UTF8;
         Console.OutputEncoding = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false);
 
-        return args is ["tui", ..] ? Tui.Run(args, RunCommand) : RunCommand(args);
+#if jptui
+        return Tui.Run(args, RunCommand);
+#else
+        return args is ["tui", ..] ? Tui.Run(args[1..], RunCommand) : RunCommand(args);
+#endif
     }
 
     private static int RunCommand(string[] args)
@@ -44,7 +51,8 @@ internal static class Program
         }
 
         string command = args[0] == "format" ? "fmt" : args[0];
-        if (command is not ("check" or "fmt" or "get" or "to-json" or "from-json"))
+        if (command is not ("check" or "fmt" or "get" or "to-json" or "from-json" or "set"
+            or "to-yaml" or "from-yaml" or "to-toml" or "from-toml" or "to-ini" or "from-ini"))
             return UsageError($"unknown command '{command}'");
 
         try
@@ -67,7 +75,8 @@ internal static class Program
                     JsonConversion.Parse(ReadText(options.Files[0])),
                     options.Format
                 ), options),
-                _ => throw new InvalidOperationException(),
+                "set" => Set(options),
+                _ => Output(Formats.Convert(command, ReadText(options.Files[0])), options),
             };
         }
         catch (ArgumentException error)
@@ -131,6 +140,33 @@ internal static class Program
         return exitCode;
     }
 
+    private static int Set(Arguments options)
+    {
+        var file = options.Files[0];
+        if (options.Write && file == "-")
+            return UsageError("cannot rewrite stdin");
+        var root = Read(file);
+        var target = root;
+        var keys = options.Files[1].Split('.');
+        if (keys.Any(string.IsNullOrEmpty))
+            return UsageError("empty key in path");
+        foreach (var key in keys[..^1])
+        {
+            if (target.GetValueOrDefault(key) is null)
+                target[key] = new Dictionary<string, object?>();
+            if (target[key] is not Dictionary<string, object?> child)
+                throw new JpEncodeException($"cannot descend into '{key}'");
+            target = child;
+        }
+        target[keys[^1]] = options.Raw ? options.Files[2] : JsonConversion.ParseValue(options.Files[2]);
+        string text = Jpcl.Stringify(root);
+        if (options.Write)
+            Jpcl.WriteText(file, text);
+        else
+            Console.Write(text);
+        return 0;
+    }
+
     private static int Get(Arguments options)
     {
         object? value = Read(options.Files[0]);
@@ -172,6 +208,7 @@ internal static class Program
         {
             "check" or "fmt" => Files.Count > 0,
             "get" => Files.Count == 2,
+            "set" => Files.Count == 3,
             _ => Files.Count == 1,
         };
 
@@ -204,10 +241,10 @@ internal static class Program
                     case "-q" or "--quiet" when command == "check" && parts.Length == 1:
                         options.Quiet = true;
                         break;
-                    case "-w" or "--write" when command == "fmt" && parts.Length == 1:
+                    case "-w" or "--write" when (command is "fmt" or "set") && parts.Length == 1:
                         options.Write = true;
                         break;
-                    case "-r" or "--raw" when command == "get" && parts.Length == 1:
+                    case "-r" or "--raw" when (command is "get" or "set") && parts.Length == 1:
                         options.Raw = true;
                         break;
                     case "--sort-keys" when canFormat && parts.Length == 1:
@@ -219,7 +256,7 @@ internal static class Program
                     case "--indent" when canFormat || command == "to-json":
                         options.Indent = NonNegative(ReadOption(args, ref index, parts), flag);
                         break;
-                    case "-o" or "--output" when command is "to-json" or "from-json":
+                    case "-o" or "--output" when command.StartsWith("to-") || command.StartsWith("from-"):
                         options.Output = ReadOption(args, ref index, parts);
                         break;
                     default:

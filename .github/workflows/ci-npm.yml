@@ -89,6 +89,9 @@ jobs:
       - name: Smoke-test the built package under Node
         run: |
           node dist/bin.js --version
+          node dist/jpcli.js --version
+          node dist/tui.js --help
+          printf "port: 80\n" | node dist/jpcli.js set - port 443 | node dist/jpcli.js to-yaml - | grep "port: 443"
           node dist/bin.js check data/*.jp
           node dist/bin.js to-json data/servers.example.jp
           node --input-type=module -e "

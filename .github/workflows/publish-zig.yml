@@ -37,6 +37,12 @@ jobs:
         with:
           version: 0.16.0
 
+      - name: Install Go for the standalone terminal tools
+        uses: actions/setup-go@v6
+        with:
+          go-version-file: go/go.mod
+          cache-dependency-path: go/go.sum
+
       - name: Verify the tag matches build.zig.zon
         run: |
           set -euo pipefail
@@ -64,11 +70,19 @@ jobs:
           set -euo pipefail
           for target in x86_64-linux aarch64-linux x86_64-macos aarch64-macos x86_64-windows aarch64-windows; do
             zig build -Doptimize=ReleaseSafe -Dtarget="$target" --prefix "out/$target"
+            # Keep the Zig package independent of the terminal dependencies.
+            export GOOS="${target#*-}"
+            export GOARCH="${target%%-*}"
+            if [[ "$GOOS" == macos ]]; then export GOOS=darwin; fi
+            if [[ "$GOARCH" == x86_64 ]]; then export GOARCH=amd64; else export GOARCH=arm64; fi
+            CGO_ENABLED=0 go -C ../go build \
+              -ldflags "-s -w -X github.com/jpcl-lang/jpcl/go/v2.Version=${VERSION}" \
+              -o "../zig/out/$target/bin/" ./cmd/jpcli ./cmd/jptui
             name="jpcl-${VERSION}-${target}"
             if [[ "$target" == *windows ]]; then
-              (cd "out/$target/bin" && zip -q "../../../../dist/${name}.zip" jpcl.exe)
+              (cd "out/$target/bin" && zip -q "../../../../dist/${name}.zip" jpcl.exe jpcli.exe jptui.exe)
             else
-              tar -czf "../dist/${name}.tar.gz" -C "out/$target/bin" jpcl
+              tar -czf "../dist/${name}.tar.gz" -C "out/$target/bin" jpcl jpcli jptui
             fi
           done
 
@@ -78,7 +92,9 @@ jobs:
         run: |
           gh release create "$GITHUB_REF_NAME" ../dist/* \
             --title "zig v${VERSION}" \
-            --notes "Add it to a Zig 0.16 project with:
+            --notes "Binary archives include native Zig jpcl plus standalone Go jpcli and jptui.
+
+          Add it to a Zig 0.16 project with:
 
           \`\`\`
           zig fetch --save=jpcl https://github.com/${GITHUB_REPOSITORY}/releases/download/${GITHUB_REF_NAME}/jpcl-zig-${VERSION}.tar.gz

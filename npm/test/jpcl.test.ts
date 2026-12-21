@@ -842,3 +842,47 @@ describe("cli", () => {
     expect(run(["--version"]).out).toBe(`jpcl ${jpcl.version}\n`);
   });
 });
+
+describe("jpcli", () => {
+  for (const format of ["json", "yaml", "ini", "toml"]) {
+    test(`${format} preserves nested typed values and large IDs`, () => {
+      const source = '[app]\nid: 999999999999999999\nname: "001"\nflags: [true, false]\n';
+      const encoded = run([`to-${format}`, "-"], source);
+      expect(encoded.code).toBe(0);
+      const decoded = run([`from-${format}`, "-"], encoded.out);
+      expect(decoded.code).toBe(0);
+      expect(jpcl.loads(decoded.out)).toEqual(jpcl.loads(source));
+    });
+  }
+
+  test("set previews by default and saves only with -w", () => {
+    const file = sampleFile("[app]\nport: 1\n");
+    const result = run(["set", file, "app.config.enabled", "true"]);
+    expect(result.code).toBe(0);
+    expect(jpcl.loads(result.out)).toEqual({
+      app: {
+        port: 1,
+        config: { enabled: true },
+      },
+    });
+    expect(fs.readFileSync(file, "utf8")).toBe("[app]\nport: 1\n");
+    expect(run(["set", "-w", "--raw", file, "app.code", "001"]).code).toBe(0);
+    expect(run(["get", file, "app.code"]).out).toBe('"001"\n');
+  });
+
+  test("failed writes leave existing content intact", () => {
+    const source = "[app]\nport: 1\n";
+    const file = sampleFile(source);
+    expect(run(["set", "-w", file, "app", "{bad"]).code).toBe(1);
+    expect(run(["set", "-w", file, "app.port.sub", "1"]).code).toBe(1);
+    expect(run(["set", "-w", "-", "app.port", "2"], source).code).toBe(2);
+    expect(run(["to-toml", "-o", file, "-"], "a:\n").code).toBe(1);
+    expect(fs.readFileSync(file, "utf8")).toBe(source);
+  });
+
+  test("invalid documents exit cleanly", () => {
+    expect(run(["from-yaml", "-"], "x: [").code).toBe(1);
+    expect(run(["from-ini", "-"], "[missing").code).toBe(1);
+    expect(run(["from-toml", "-"], "a = ").code).toBe(1);
+  });
+});

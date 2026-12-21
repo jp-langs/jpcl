@@ -624,3 +624,67 @@ def test_cli_json_conversions(tmp_path, capsys):
     back = tmp_path / "b.jp"
     assert jpcl.cli.main(["from-json", str(target), "-o", str(back)]) == 0
     assert back.read_text(encoding="utf-8") == SAMPLE
+
+
+@pytest.mark.parametrize("name", ["json", "yaml", "toml", "ini"])
+def test_cli_formats(tmp_path, name):
+    source = tmp_path / "a.jp"
+    source.write_text('[app]\nPort: 8080\nlabel: "true"\nenabled: true\n')
+    target = str(tmp_path / f"b.{name}")
+    back = tmp_path / "c.jp"
+    assert jpcl.cli.main([f"to-{name}", str(source), "-o", target]) == 0
+    assert jpcl.cli.main([f"from-{name}", target, "-o", str(back)]) == 0
+    assert jpcl.load(back) == jpcl.load(source)
+
+
+def test_cli_set(tmp_path, capsys):
+    source = tmp_path / "a.jp"
+    source.write_text("[app]\nport: 80\n")
+    assert jpcl.cli.main(["set", str(source), "app.port", "443"]) == 0
+    assert jpcl.loads(capsys.readouterr().out)["app"]["port"] == 443
+    assert jpcl.cli.main(["set", "-w", str(source), "app.port", "bad"]) == 1
+    assert jpcl.load(source)["app"]["port"] == 80
+    assert jpcl.cli.main(["set", "-w", "--raw", str(source), "app.port", "443"]) == 0
+    assert jpcl.load(source)["app"]["port"] == "443"
+
+
+def test_tui_set_preview_requires_confirmation(tmp_path, monkeypatch):
+    from jpcl import tui
+
+    source = tmp_path / "config.jp"
+    source.write_text("[app]\nport: 80\n")
+    keys = iter("app.port\n443\ns\nns\nyq")
+    previews = []
+
+    class Screen:
+        def get_wch(self):
+            return next(keys)
+
+        def getmaxyx(self):
+            return 24, 80
+
+    def draw(screen, title, rows, *args, **kwargs):
+        if title == "Overwrite file? Comments will be lost":
+            assert jpcl.load(source)["app"]["port"] == 80
+            previews.append(rows)
+
+    monkeypatch.setattr(tui, "_draw", draw)
+    tui._preview(Screen(), "set", str(source))
+    assert len(previews) == 2
+    assert jpcl.load(source)["app"]["port"] == 443
+
+
+def test_ini_root_values():
+    from jpcl import formats
+
+    document = {
+        "app": {"port": 8080},
+        "revision": 2,
+        "label": "true",
+        "tags": ["one", "two"],
+    }
+    text = formats.encode("ini", document, 2)
+    assert text.startswith("revision = 2")
+    assert formats.decode("ini", text) == document
+    with pytest.raises(ValueError, match="conflicts"):
+        formats.decode("ini", "app = 2\n[app]\nport = 80")

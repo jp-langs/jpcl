@@ -1,8 +1,8 @@
-// main.rs
+// src/app/mod.rs
 // Copyright (c) 2026 Clove Twilight
 // SPDX-License-Identifier: MIT
 
-//! The `jpcl` command: check, fmt, get, to-json and from-json.
+//! Shared configuration commands.
 
 use std::collections::HashMap;
 use std::fs;
@@ -12,9 +12,17 @@ use std::process::ExitCode;
 
 use jpcl::{Object, ParseOptions, StringifyOptions, Value};
 
+mod formats;
 mod tui;
 
-const MAIN_USAGE: &str = "usage: jpcl [-h] [--version] {check,fmt,get,to-json,from-json,tui} ...
+const PROGRAM: &str = env!("CARGO_BIN_NAME");
+
+fn usage(text: &str) -> String {
+    text.replacen("usage: jpcl ", &format!("usage: {PROGRAM} "), 1)
+}
+
+const MAIN_USAGE: &str =
+    "usage: jpcl [-h] [--version] {check,fmt,get,set,to-FORMAT,from-FORMAT} ...
 
 Work with .jp configuration files.
 
@@ -24,7 +32,12 @@ commands:
   get         print one value by dotted path
   to-json     convert .jp to JSON
   from-json   convert JSON to .jp
-  tui         open the interactive dashboard
+  set         set a dotted path to a JSON value (--raw for strings, -w to save)
+  to-yaml / from-yaml
+  to-toml / from-toml
+  to-ini  / from-ini
+
+Run jptui for the interactive editor.
 
 options:
   -h, --help      show this help message and exit
@@ -79,6 +92,13 @@ fn format_options() -> [Opt; 3] {
 fn commands() -> Vec<Command> {
     vec![
         Command {
+            name: "set",
+            usage: "usage: jpcl set [-w] [-r] file path value\n\n  -r, --raw       treat value as literal text instead of JSON\n  -w, --write     rewrite file in place (removes comments)".into(),
+            options: vec![flag("write", Some('w')), flag("raw", Some('r'))],
+            positionals: &["file", "path", "value"],
+            run: run_set,
+        },
+        Command {
             name: "check",
             usage: "usage: jpcl check [-q] files...\n\n  -q, --quiet     only report errors".into(),
             options: vec![flag("quiet", Some('q'))],
@@ -100,6 +120,48 @@ fn commands() -> Vec<Command> {
             options: vec![flag("raw", Some('r'))],
             positionals: &["file", "path"],
             run: run_get,
+        },
+        Command {
+            name: "to-yaml",
+            usage: "usage: jpcl to-yaml [-o OUTPUT] file".into(),
+            options: vec![valued("output", Some('o'))],
+            positionals: &["file"],
+            run: |cli, flags, files| formats::convert(cli, flags, &files[0], "to-yaml"),
+        },
+        Command {
+            name: "from-yaml",
+            usage: "usage: jpcl from-yaml [-o OUTPUT] file".into(),
+            options: vec![valued("output", Some('o'))],
+            positionals: &["file"],
+            run: |cli, flags, files| formats::convert(cli, flags, &files[0], "from-yaml"),
+        },
+        Command {
+            name: "to-toml",
+            usage: "usage: jpcl to-toml [-o OUTPUT] file".into(),
+            options: vec![valued("output", Some('o'))],
+            positionals: &["file"],
+            run: |cli, flags, files| formats::convert(cli, flags, &files[0], "to-toml"),
+        },
+        Command {
+            name: "from-toml",
+            usage: "usage: jpcl from-toml [-o OUTPUT] file".into(),
+            options: vec![valued("output", Some('o'))],
+            positionals: &["file"],
+            run: |cli, flags, files| formats::convert(cli, flags, &files[0], "from-toml"),
+        },
+        Command {
+            name: "to-ini",
+            usage: "usage: jpcl to-ini [-o OUTPUT] file".into(),
+            options: vec![valued("output", Some('o'))],
+            positionals: &["file"],
+            run: |cli, flags, files| formats::convert(cli, flags, &files[0], "to-ini"),
+        },
+        Command {
+            name: "from-ini",
+            usage: "usage: jpcl from-ini [-o OUTPUT] file".into(),
+            options: vec![valued("output", Some('o'))],
+            positionals: &["file"],
+            run: |cli, flags, files| formats::convert(cli, flags, &files[0], "from-ini"),
         },
         Command {
             name: "to-json",
@@ -186,19 +248,19 @@ impl Cli<'_> {
         let Some(name) = argv.first() else {
             writeln!(
                 self.stderr,
-                "{}\njpcl: error: a command is required",
-                first_line(MAIN_USAGE)
+                "{}\n{PROGRAM}: error: a command is required",
+                first_line(&usage(MAIN_USAGE))
             )?;
             return Ok(2);
         };
 
         match name.as_str() {
             "-h" | "--help" => {
-                self.stdout.write_all(MAIN_USAGE.as_bytes())?;
+                self.stdout.write_all(usage(MAIN_USAGE).as_bytes())?;
                 return Ok(0);
             }
             "--version" => {
-                writeln!(self.stdout, "jpcl {}", jpcl::VERSION)?;
+                writeln!(self.stdout, "{PROGRAM} {}", jpcl::VERSION)?;
                 return Ok(0);
             }
             _ => {}
@@ -213,15 +275,15 @@ impl Cli<'_> {
         let Some(command) = all.iter().find(|command| command.name == name) else {
             writeln!(
                 self.stderr,
-                "{}\njpcl: error: invalid command '{name}' (choose from check, fmt, get, to-json, from-json, tui)",
-                first_line(MAIN_USAGE),
+                "{}\n{PROGRAM}: error: invalid command '{name}'",
+                first_line(&usage(MAIN_USAGE)),
             )?;
             return Ok(2);
         };
 
         let outcome = parse_args(command, &argv[1..]).and_then(|(flags, positionals)| {
             if flags.has("help") {
-                writeln!(self.stdout, "{}", command.usage)?;
+                writeln!(self.stdout, "{}", usage(&command.usage))?;
                 return Ok(0);
             }
 
@@ -235,8 +297,8 @@ impl Cli<'_> {
             Err(CliError::Usage(message)) => {
                 writeln!(
                     self.stderr,
-                    "{}\njpcl {}: error: {message}",
-                    first_line(&command.usage),
+                    "{}\n{PROGRAM} {}: error: {message}",
+                    first_line(&usage(&command.usage)),
                     command.name
                 )?;
                 Ok(2)
@@ -470,6 +532,54 @@ fn run_fmt(cli: &mut Cli, flags: &Flags, files: &[String]) -> Result<u8, CliErro
     Ok(u8::from(failures > 0))
 }
 
+fn run_set(cli: &mut Cli, flags: &Flags, args: &[String]) -> Result<u8, CliError> {
+    let file = &args[0];
+    if flags.has("write") && file == "-" {
+        return Err(CliError::Usage("cannot rewrite stdin".into()));
+    }
+    let Some(mut root) = cli.read(file)? else {
+        return Ok(1);
+    };
+    let path = &args[1];
+    if path.split('.').any(str::is_empty) {
+        return Err(CliError::Usage("empty key in path".into()));
+    }
+    let value = if flags.has("raw") {
+        Value::String(args[2].clone())
+    } else {
+        match jpcl::from_json(&args[2]) {
+            Ok(value) => value,
+            Err(error) => {
+                writeln!(cli.stderr, "{error}")?;
+                return Ok(1);
+            }
+        }
+    };
+
+    let mut current = &mut root;
+    let mut parts = path.split('.').peekable();
+    while let Some(key) = parts.next() {
+        if parts.peek().is_none() {
+            current.insert(key, value);
+            break;
+        }
+        if matches!(current.get(key), None | Some(Value::Null)) {
+            current.insert(key, Value::Object(Object::new()));
+        }
+        let Some(Value::Object(child)) = current.get_mut(key) else {
+            writeln!(cli.stderr, "cannot descend into '{key}'")?;
+            return Ok(1);
+        };
+        current = child;
+    }
+    let text = jpcl::stringify(&root, &flags.format()?);
+    if flags.has("write") {
+        jpcl::write_atomic(Path::new(file), text.as_bytes())?;
+        return Ok(0);
+    }
+    Ok(cli.output(flags, &text)?)
+}
+
 fn run_get(cli: &mut Cli, flags: &Flags, positionals: &[String]) -> Result<u8, CliError> {
     let Some(root) = cli.read(&positionals[0])? else {
         return Ok(1);
@@ -534,7 +644,7 @@ fn type_name(value: &Value) -> &'static str {
     }
 }
 
-fn main() -> ExitCode {
+pub fn run() -> ExitCode {
     let argv: Vec<String> = std::env::args().skip(1).collect();
     let stdout = io::stdout();
     let stderr = io::stderr();
@@ -550,7 +660,9 @@ fn main() -> ExitCode {
         stderr: &mut stderr,
         stdin: &mut stdin,
     };
-    let result = if argv.first().is_some_and(|command| command == "tui") {
+    let result = if PROGRAM == "jptui" {
+        tui::run(&mut cli, &argv)
+    } else if argv.first().is_some_and(|command| command == "tui") {
         tui::run(&mut cli, &argv[1..])
     } else {
         cli.run(&argv)
@@ -560,7 +672,7 @@ fn main() -> ExitCode {
         // A closed stdout, as in `jpcl to-json file | head`, is not an error worth a panic
         Err(error) if error.kind() == io::ErrorKind::BrokenPipe => 0,
         Err(error) => {
-            let _ = writeln!(io::stderr(), "jpcl: {error}");
+            let _ = writeln!(io::stderr(), "{PROGRAM}: {error}");
             1
         }
     };
@@ -637,6 +749,23 @@ mod tests {
             "{\"z\": 1, \"s\": {\"id\": 123456789012345678901234}}",
         );
         assert_eq!(result.stdout, "z: 1\n\n[s]\nid: 123456789012345678901234\n");
+    }
+
+    #[test]
+    fn edit_and_convert() {
+        let document = "[app]\nport: 80\nname: \"true\"\n";
+        for format in ["ini", "toml", "yaml"] {
+            let exported = run(&[&format!("to-{format}"), "-"], document);
+            assert_eq!(exported.code, 0, "{}", exported.stderr);
+            let imported = run(&[&format!("from-{format}"), "-"], &exported.stdout);
+            assert_eq!(imported.stdout, document, "{}", imported.stderr);
+        }
+        assert_eq!(
+            run(&["set", "-", "app.port", "90"], document).stdout,
+            "[app]\nport: 90\nname: \"true\"\n"
+        );
+        assert_eq!(run(&["set", "-", "app.port.bad", "90"], document).code, 1);
+        assert_eq!(run(&["from-toml", "-"], "[bad").code, 1);
     }
 
     #[test]

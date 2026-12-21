@@ -6,6 +6,7 @@
 name = "jpcl"
 version = "2.3.0"
 edition = "2024"
+default-run = "jpcl"
 rust-version = "1.85"
 description = "A hybrid JSON/TOML configuration language (.jp files)"
 license = "MIT"
@@ -32,6 +33,21 @@ include = [
 
 [[bin]]
 name = "jpcl"
-path = "src/main.rs"
+path = "src/bin/jpcl.rs"
+
+[[bin]]
+name = "jpcli"
+path = "src/bin/jpcli.rs"
+test = false
+
+[[bin]]
+name = "jptui"
+path = "src/bin/jptui.rs"
+test = false
 
 [dependencies]
+crossterm = "0.29"
+serde_json = { version = "1", features = ["preserve_order"] }
+serde_yaml_ng = "0.10"
+toml = { version = "0.8", features = ["preserve_order"] }
+rust-ini = "0.21"

@@ -19,9 +19,13 @@ SPDX-License-Identifier: MIT
     <PackageLicenseExpression>MIT</PackageLicenseExpression>
     <PackageReadmeFile>README.md</PackageReadmeFile>
     <PackAsTool>true</PackAsTool>
-    <ToolCommandName>jpcl</ToolCommandName>
+    <ToolCommandName Condition="'$(ToolCommandName)' == ''">jpcl</ToolCommandName>
+    <PackageId Condition="'$(ToolCommandName)' != 'jpcl'">Jpcl.$(ToolCommandName)</PackageId>
+    <DefineConstants>$(DefineConstants);$(ToolCommandName)</DefineConstants>
   </PropertyGroup>
   <ItemGroup>
+    <PackageReference Include="YamlDotNet" Version="16.3.0" />
+    <PackageReference Include="Tomlyn" Version="0.19.0" />
     <ProjectReference Include="../Jpcl/Jpcl.csproj" />
     <None Include="../README.md" Pack="true" PackagePath="/" />
   </ItemGroup>

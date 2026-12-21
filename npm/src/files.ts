@@ -100,8 +100,14 @@ export function dumpSync(value: unknown, path: PathLike, options: DumpOptions = 
   fs.mkdirSync(nodePath.dirname(file), { recursive: true });
   if (!atomic) return fs.writeFileSync(file, text, ENCODING);
 
+  writeAtomicSync(file, text);
+}
+
+/** Replace a configuration file without widening its permissions. */
+export function writeAtomicSync(file: string, text: string): void {
+  const mode = fs.statSync(file, { throwIfNoEntry: false })?.mode ?? 0o600;
   const temp = tempName(file);
-  const fd = fs.openSync(temp, "wx");
+  const fd = fs.openSync(temp, "wx", mode & 0o777);
   try {
     try {
       fs.writeFileSync(fd, text, ENCODING);

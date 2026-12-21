@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Clove Twilight
 // SPDX-License-Identifier: MIT
 
-package main
+package cli
 
 import (
 	"bytes"
@@ -54,36 +54,6 @@ func TestCLICheckOK(t *testing.T) {
 	code, out, _ = runCLI(t, []string{"check", "-q", sampleFile(t, "")}, "")
 	if code != 0 || out != "" {
 		t.Fatalf("quiet: code=%d out=%q", code, out)
-	}
-}
-
-func TestCLITUIDispatchAndRecovery(t *testing.T) {
-	jpFile := sampleFile(t, "[server]\nenabled: false\n")
-	jsonFile := sampleFile(t, "{\"server\": {\"enabled\": false}}")
-	input := strings.Join([]string{
-		"invalid",
-		"1", jpFile,
-		"2", "",
-		"3", jpFile, "server.enabled",
-		"4", jpFile,
-		"5", jsonFile,
-		"q",
-	}, "\n")
-
-	code, stdout, stderr := runCLI(t, []string{"tui"}, input)
-	if code != 0 || !strings.Contains(stderr, "Choose a number") {
-		t.Fatalf("code=%d stderr=%q", code, stderr)
-	}
-	for _, want := range []string{
-		"JPCL Dashboard",
-		"ok  " + jpFile,
-		"Dotted key path (Enter cancels): false\n",
-		"\"enabled\": false",
-		"[server]\nenabled: false",
-	} {
-		if !strings.Contains(stdout, want) {
-			t.Errorf("dashboard output missing %q", want)
-		}
 	}
 }
 
@@ -229,5 +199,60 @@ func TestCLIHelpAndVersion(t *testing.T) {
 	_, out, _ = runCLI(t, []string{"--version"}, "")
 	if !strings.HasPrefix(out, "jpcl ") {
 		t.Fatalf("out=%q", out)
+	}
+}
+
+func TestSet(t *testing.T) {
+	file := sampleFile(t, "[s]\na: 1\n")
+	code, text, msg := runCLI(t, []string{"set", file, "s.b.c", "true"}, "")
+	if code != 0 || !strings.Contains(text, "c: true") {
+		t.Fatal(text, msg)
+	}
+	for _, bad := range []string{"false junk", "{"} {
+		if code, _, _ := runCLI(t, []string{"set", "-w", file, "s.a", bad}, ""); code == 0 {
+			t.Fatal(bad)
+		}
+	}
+	if data, _ := os.ReadFile(file); string(data) != "[s]\na: 1\n" {
+		t.Fatal(string(data))
+	}
+	code, _, msg = runCLI(t, []string{"set", "--raw", "-w", file, "s.a", "true"}, "")
+	if code != 0 {
+		t.Fatal(msg)
+	}
+	if _, out, _ := runCLI(t, []string{"get", file, "s.a"}, ""); out != "\"true\"\n" {
+		t.Fatal(out)
+	}
+}
+func TestFormats(t *testing.T) {
+	for _, format := range []string{"ini", "yaml", "toml"} {
+		source := "[server]\nname: \"alpha\"\n"
+		code, out, msg := runCLI(t, []string{"to-" + format, "-"}, source)
+		if code != 0 {
+			t.Fatal(format, msg)
+		}
+		code, back, msg := runCLI(t, []string{"from-" + format, "-"}, out)
+		if code != 0 || back != source {
+			t.Fatal(format, back, msg)
+		}
+		if code, _, _ := runCLI(t, []string{"from-" + format, "-"}, "[bad"); code == 0 {
+			t.Fatal(format)
+		}
+	}
+}
+
+func TestINILiterals(t *testing.T) {
+	source := "[server]\nname=alpha\nflag=\"true\"\nnested={\"keys\":[null,true,9007199254740993,\"a#;\"]}\n"
+	first, err := importText("ini", []byte(source))
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := exportText("ini", []byte(first))
+	if err != nil {
+		t.Fatal(err)
+	}
+	back, err := importText("ini", []byte(out))
+	if err != nil || back != first || !strings.Contains(out, "flag = \"true\"") || !strings.Contains(out, "[null,true,9007199254740993,") {
+		t.Fatal(err, first, out, back)
 	}
 }

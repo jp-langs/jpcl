@@ -1,0 +1,11 @@
+#!/usr/bin/env lua
+-- jptui
+-- Copyright (c) 2026 Clove Twilight
+-- SPDX-License-Identifier: MIT
+local directory = arg[0]:match("^(.*/)") or "./"
+package.path = directory .. "?.lua;" .. directory .. "?/init.lua;" .. package.path
+if #arg > 0 then
+    print("usage: jptui")
+    os.exit((arg[1] == "--help" or arg[1] == "-h") and 0 or 2)
+end
+os.exit(require("jpcl.tui")())

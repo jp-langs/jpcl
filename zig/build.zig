@@ -27,6 +27,21 @@ pub fn build(b: *std.Build) void {
     });
     b.installArtifact(exe);
 
+    // The terminal tools are optional and require the full repository.
+    const tools = b.step("tools", "Install jpcl and the Go terminal tools for this host");
+    const terminal = b.addSystemCommand(&.{
+        "go",
+        "-C",
+        "../go",
+        "build",
+        "-o",
+        b.getInstallPath(.bin, ""),
+        "./cmd/jpcli",
+        "./cmd/jptui",
+    });
+    terminal.step.dependOn(b.getInstallStep());
+    tools.dependOn(&terminal.step);
+
     const run = b.addRunArtifact(exe);
     run.step.dependOn(b.getInstallStep());
     if (b.args) |args| run.addArgs(args);

@@ -2,25 +2,20 @@
 # Copyright (c) 2026 Clove Twilight
 # SPDX-License-Identifier: MIT
 
-"""Command line interface: ``jpcl <command> [files]``.
-
-Commands:
-    check      Validate ``.jp`` files and report the first error in each.
-    fmt        Reformat files to canonical style (``-w`` to rewrite in place).
-    get        Print one dotted-path value as JSON.
-    to-json    Convert ``.jp`` to JSON.
-    from-json  Convert JSON to ``.jp``.
-"""
+"""Command line interface for JPCL files."""
 
 from __future__ import annotations
 
 import argparse
+import configparser
 import json
 import sys
 from pathlib import Path
 from typing import Sequence
 
-from . import __version__, jp_config
+from yaml import YAMLError
+
+from . import __version__, formats, jp_config
 from .errors import JPError
 
 _MISSING = object()
@@ -93,32 +88,32 @@ def _cmd_get(args: argparse.Namespace) -> int:
     return 0
 
 
-def _cmd_to_json(args: argparse.Namespace) -> int:
-    try:
-        data = _read(args.file)
-    except (JPError, OSError) as exc:
-        print(exc, file=sys.stderr)
-        return 1
-    text = json.dumps(data, indent=args.indent, ensure_ascii=False) + "\n"
-    if args.output:
-        Path(args.output).write_text(text, encoding="utf-8", newline="\n")
+def _cmd_set(args: argparse.Namespace) -> int:
+    if not all(args.path.split(".")):
+        raise ValueError("Expected a non-empty dotted path")
+    if args.write and args.file == "-":
+        raise ValueError("--write requires a file")
+    config = jp_config.JPConfig(_read(args.file))
+    value = args.value if args.raw else json.loads(args.value)
+    config.set_path(args.path, value)
+    if args.write:
+        jp_config.dump(config.to_dict(), args.file)
     else:
-        sys.stdout.write(text)
+        sys.stdout.write(config.dumps())
     return 0
 
 
-def _cmd_from_json(args: argparse.Namespace) -> int:
-    try:
+def _cmd_convert(args: argparse.Namespace) -> int:
+    direction, name = args.command.split("-")
+    if direction == "to":
+        text = formats.encode(name, _read(args.file), args.indent)
+    else:
         raw = sys.stdin.read() if args.file == "-" else Path(args.file).read_text(
             encoding="utf-8"
         )
-        data = json.loads(raw)
-        text = jp_config.dumps(data, **_write_options(args))
-    except (JPError, OSError, ValueError) as exc:
-        print(exc, file=sys.stderr)
-        return 1
-    if args.output:
-        Path(args.output).write_text(text, encoding="utf-8", newline="\n")
+        text = jp_config.dumps(formats.decode(name, raw), **_write_options(args))
+    if args.output and args.output != "-":
+        jp_config._atomic_write(Path(args.output), text)
     else:
         sys.stdout.write(text)
     return 0
@@ -127,9 +122,9 @@ def _cmd_from_json(args: argparse.Namespace) -> int:
 def build_parser() -> argparse.ArgumentParser:
     """Construct the argument parser for the ``jpcl`` command."""
     parser = argparse.ArgumentParser(
-        prog="jpcl", description="Work with .jp configuration files."
+        prog="jpcli" if Path(sys.argv[0]).stem == "jpcli" else "jpcl", description="Work with .jp configuration files."
     )
-    parser.add_argument("--version", action="version", version=f"jpcl {__version__}")
+    parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     subcommands = parser.add_subparsers(dest="command", required=True)
 
     def add_format_flags(sub: argparse.ArgumentParser) -> None:
@@ -164,19 +159,30 @@ def build_parser() -> argparse.ArgumentParser:
     )
     get.set_defaults(func=_cmd_get)
 
-    to_json = subcommands.add_parser("to-json", help="convert .jp to JSON")
-    to_json.add_argument("file")
-    to_json.add_argument("-o", "--output")
-    to_json.add_argument("--indent", type=int, default=2)
-    to_json.set_defaults(func=_cmd_to_json)
+    edit = subcommands.add_parser("set", help="set a dotted path and print JPCL")
+    edit.add_argument("file")
+    edit.add_argument("path")
+    edit.add_argument("value", help="JSON value or literal text with --raw")
+    edit.add_argument("-r", "--raw", action="store_true")
+    edit.add_argument(
+        "-w", "--write", action="store_true", help="replace input (removes comments)"
+    )
+    edit.set_defaults(func=_cmd_set)
 
-    from_json = subcommands.add_parser("from-json", help="convert JSON to .jp")
-    from_json.add_argument("file")
-    from_json.add_argument("-o", "--output")
-    add_format_flags(from_json)
-    from_json.set_defaults(func=_cmd_from_json)
+    for name in formats.FORMATS:
+        for direction in ("to", "from"):
+            convert = subcommands.add_parser(
+                f"{direction}-{name}", help=f"convert JPCL {direction} {name.upper()}"
+            )
+            convert.add_argument("file")
+            convert.add_argument("-o", "--output")
+            if direction == "from":
+                add_format_flags(convert)
+            else:
+                convert.add_argument("--indent", type=int, default=2)
+            convert.set_defaults(func=_cmd_convert)
 
-    tui = subcommands.add_parser("tui", help="open the interactive dashboard")
+    tui = subcommands.add_parser("tui", help="open the interactive editor")
     tui.set_defaults(func=_cmd_tui)
 
     return parser
@@ -185,13 +191,17 @@ def build_parser() -> argparse.ArgumentParser:
 def _cmd_tui(_args: argparse.Namespace) -> int:
     from .tui import run_tui
 
-    return run_tui(main)
+    return run_tui()
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     """Entry point for the ``jpcl`` console script."""
     args = build_parser().parse_args(argv)
-    return args.func(args)
+    try:
+        return args.func(args)
+    except (JPError, OSError, ValueError, TypeError, configparser.Error, YAMLError, RecursionError) as exc:
+        print(exc, file=sys.stderr)
+        return 1
 
 
 if __name__ == "__main__":  # pragma: no cover

@@ -35,6 +35,12 @@ internal static class JsonConversion
         }
     }
 
+    public static object? ParseValue(string text)
+    {
+        using var document = JsonDocument.Parse(text);
+        return Read(document.RootElement);
+    }
+
     private static object? Read(JsonElement element) => element.ValueKind switch
     {
         JsonValueKind.Object => ReadObject(element),

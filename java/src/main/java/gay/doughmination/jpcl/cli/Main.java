@@ -32,7 +32,7 @@ import java.util.Optional;
 /** The {@code jpcl} command: check, fmt, get, to-json and from-json. */
 public final class Main {
     static final String MAIN_USAGE = """
-        usage: jpcl [-h] [--version] {check,fmt,get,to-json,from-json,tui} ...
+        usage: jpcl [-h] [--version] {check,fmt,get,to-json,from-json} ...
 
         Work with .jp configuration files.
 
@@ -42,7 +42,6 @@ public final class Main {
           get         print one value by dotted path
           to-json     convert .jp to JSON
           from-json   convert JSON to .jp
-          tui         open the interactive dashboard
 
         options:
           -h, --help      show this help message and exit
@@ -246,7 +245,7 @@ public final class Main {
         if (found.isEmpty()) {
             err(firstLine(MAIN_USAGE)
                 + "\njpcl: error: invalid command '" + name
-                + "' (choose from check, fmt, get, to-json, from-json, tui)\n");
+                + "' (choose from check, fmt, get, to-json, from-json)\n");
             return 2;
         }
         Command command = found.get();
@@ -545,9 +544,7 @@ public final class Main {
         Main cli = new Main(stdout, stderr, System.in::readAllBytes);
         int code;
         try {
-            code = args.length > 0 && args[0].equals("tui")
-                ? Tui.run(cli, args, stdout)
-                : cli.run(List.of(args));
+            code = cli.run(List.of(args));
             stdout.flush();
         } catch (IOException error) {
             // A closed stdout, as in `jpcl to-json file | head`, is not an error worth reporting

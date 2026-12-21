@@ -1,0 +1,5 @@
+#!/usr/bin/env lua
+-- jpcli
+-- Copyright (c) 2026 Clove Twilight
+-- SPDX-License-Identifier: MIT
+dofile((arg[0]:match("^(.*/)") or "./") .. "cli.lua")

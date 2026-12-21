@@ -41,7 +41,9 @@
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
   "bin": {
-    "jpcl": "dist/bin.js"
+    "jpcl": "dist/bin.js",
+    "jpcli": "dist/jpcli.js",
+    "jptui": "dist/tui.js"
   },
   "files": [
     "dist"
@@ -61,5 +63,9 @@
     "@types/node": "^26.6.6",
     "highlight.js": "11.11.1",
     "typescript": "^7.0.2"
+  },
+  "dependencies": {
+    "smol-toml": "^1.9.1",
+    "yaml": "^2.9.1"
   }
 }

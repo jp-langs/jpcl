@@ -255,7 +255,13 @@ impl Parser<'_> {
             b'{' => Value::Object(self.object()?),
             b'[' => Value::Array(self.array()?),
             b'"' | b'\'' => Value::String(self.lexer.scan_string()?),
-            _ => interpret_bare(self.lexer.scan_until(Terminators::Value)),
+            _ => {
+                let start = self.lexer.pos;
+                interpret_bare(self.lexer.scan_until(Terminators::Value)).ok_or_else(|| {
+                    self.lexer
+                        .error_at(start, "integer outside signed 128-bit range".into())
+                })?
+            }
         })
     }
 

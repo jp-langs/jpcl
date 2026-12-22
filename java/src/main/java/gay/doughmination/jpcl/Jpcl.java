@@ -12,7 +12,6 @@ import java.nio.charset.CharsetDecoder;
 import java.nio.charset.CoderResult;
 import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
@@ -113,15 +112,15 @@ public final class Jpcl {
     public static void writeAtomic(Path path, byte[] data) throws IOException {
         Path absolute = path.toAbsolutePath();
         Path folder = absolute.getParent();
+        if (Files.isSymbolicLink(absolute)) {
+            throw new IOException("refusing to replace symbolic link: " + absolute);
+        }
         Files.createDirectories(folder);
-        String name = ".%s.%d.tmp".formatted(absolute.getFileName(), ProcessHandle.current().pid());
-        Path temporary = folder.resolve(name);
+        Path temporary = Files.createTempFile(folder, ".jpcl-", ".tmp");
 
         try {
             try (FileChannel channel = FileChannel.open(
                 temporary,
-                StandardOpenOption.CREATE,
-                StandardOpenOption.TRUNCATE_EXISTING,
                 StandardOpenOption.WRITE
             )) {
                 ByteBuffer buffer = ByteBuffer.wrap(data);
@@ -130,25 +129,21 @@ public final class Jpcl {
                 }
                 channel.force(true);
             }
-            moveOver(temporary, absolute);
+            if (Files.exists(absolute) && Files.getFileStore(temporary).supportsFileAttributeView("posix")) {
+                Files.setPosixFilePermissions(temporary, Files.getPosixFilePermissions(absolute));
+            }
+            Files.move(
+                temporary,
+                absolute,
+                StandardCopyOption.ATOMIC_MOVE,
+                StandardCopyOption.REPLACE_EXISTING
+            );
         } catch (IOException | RuntimeException error) {
             Files.deleteIfExists(temporary);
             throw error;
         }
     }
 
-    private static void moveOver(Path temporary, Path target) throws IOException {
-        try {
-            Files.move(
-                temporary,
-                target,
-                StandardCopyOption.ATOMIC_MOVE,
-                StandardCopyOption.REPLACE_EXISTING
-            );
-        } catch (AtomicMoveNotSupportedException unsupported) {
-            Files.move(temporary, target, StandardCopyOption.REPLACE_EXISTING);
-        }
-    }
 
     // Paths and JSON
 
@@ -171,7 +166,7 @@ public final class Jpcl {
         return Json.toJson(value, indent);
     }
 
-    /** Parse JSON text, keeping key order and integers up to 128 bits. Duplicate keys keep the last value. */
+    /** Parse JSON text, keeping key order and arbitrary-precision integers. Duplicate keys keep the last value. */
     public static Value fromJson(String text) throws JPException {
         return Json.fromJson(text);
     }

@@ -39,11 +39,9 @@ class LexerTest {
         assertEquals(Value.of(largest), Lexer.interpretBare(largest.toString()));
         assertEquals(Value.of(largest.negate().subtract(BigInteger.ONE)), Lexer.interpretBare("-" + largest.add(BigInteger.ONE)));
 
-        String tooBig = largest.add(BigInteger.ONE).toString();
-        assertEquals(Value.of(Double.parseDouble(tooBig)), Lexer.interpretBare(tooBig));
-
-        String radixTooBig = "0x" + "f".repeat(33);
-        assertEquals(Value.of(radixTooBig), Lexer.interpretBare(radixTooBig));
+        BigInteger huge = BigInteger.TEN.pow(500).add(BigInteger.ONE);
+        assertEquals(Value.of(huge), Lexer.interpretBare(huge.toString()));
+        assertEquals(Value.of(huge.negate()), Lexer.interpretBare("-0x" + huge.toString(16)));
     }
 
     @Test

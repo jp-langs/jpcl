@@ -6,8 +6,12 @@ package jpcl
 
 import (
 	"fmt"
+	"math/big"
 	"strconv"
 	"strings"
+	"unicode/utf8"
+
+	"github.com/jpcl-lang/jpcl/go/v2/internal/number"
 )
 
 const MaxDepth = 200
@@ -33,6 +37,9 @@ type parser struct {
 }
 
 func newParser(text string, opts ParseOptions) (*parser, error) {
+	if !utf8.ValidString(text) {
+		return nil, fmt.Errorf("%s: invalid UTF-8", opts.Filename)
+	}
 	dk := opts.DuplicateKeys
 	if dk == "" {
 		dk = DuplicateError
@@ -261,7 +268,12 @@ func (p *parser) parseValue() (any, error) {
 	if ok && (ch == '"' || ch == '\'') {
 		return s.scanString()
 	}
-	return interpretBare(s.scanUntil(valueEndChars)), nil
+	start := s.pos
+	value := interpretBare(s.scanUntil(valueEndChars))
+	if integer, ok := value.(*big.Int); ok && !number.Supported(integer) {
+		return nil, s.errorAt("integer outside signed 128-bit range", start)
+	}
+	return value, nil
 }
 
 func (p *parser) enter(start int) error {

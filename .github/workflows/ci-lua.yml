@@ -1,0 +1,45 @@
+# ci-lua.yml
+# Copyright (c) 2026 Clove Twilight
+# SPDX-License-Identifier: MIT
+
+name: CI (lua)
+
+on:
+  push:
+    paths:
+      - "lua/**"
+      - "py/**"
+      - "conformance/**"
+      - ".github/workflows/ci-lua.yml"
+  pull_request:
+    paths:
+      - "lua/**"
+      - "py/**"
+      - "conformance/**"
+      - ".github/workflows/ci-lua.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install Lua locally
+        run: |
+          apt-get download lua5.4
+          dpkg-deb -x lua5.4_*.deb "$RUNNER_TEMP/lua"
+          echo "$RUNNER_TEMP/lua/usr/bin" >> "$GITHUB_PATH"
+      - uses: astral-sh/setup-uv@v10.1.0
+        with:
+          python-version: "3.14"
+      - name: Install conversion dependencies
+        run: uv sync --project py --locked
+      - name: Run Lua tests and shared conformance
+        shell: bash
+        run: |
+          export PATH="$PWD/py/.venv/bin:$PATH"
+          (cd lua && lua5.4 test.lua && lua5.4 test-tools.lua)
+          python conformance/run.py lua lua5.4 lua/jpcli

@@ -236,11 +236,12 @@ const Parser = struct {
 
     fn parseValue(self: *Parser) Error!Value {
         const lexer = &self.lexer;
+        const start = lexer.pos;
         return switch (lexer.peek().?) {
             '{' => .{ .object = try self.object() },
             '[' => .{ .array = try self.array() },
             '"', '\'' => .{ .string = try lexer.scanString() },
-            else => interpretBare(lexer.scanUntil(.value)),
+            else => interpretBare(lexer.scanUntil(.value)) catch return lexer.fail(start, "number outside supported range", .{}),
         };
     }
 
@@ -463,4 +464,15 @@ test "diagnostic render" {
         "servers.jp:2:9: expected ':' after key 'prefix', found '\"'\n    \tprefix \"!\"\n    \t       ^",
         out.written(),
     );
+}
+
+test "integer overflow is a parse error even for long tokens" {
+    for ([_][]const u8{
+        "id: 170141183460469231731687303715884105728",
+        "id: -170141183460469231731687303715884105729",
+        "id: 0x80000000000000000000000000000000",
+        "id: " ++ "9" ** 512,
+    }) |source| {
+        try testing.expectError(error.SyntaxError, parse(testing.allocator, source, .{}));
+    }
 }

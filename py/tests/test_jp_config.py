@@ -653,7 +653,7 @@ def test_tui_set_preview_requires_confirmation(tmp_path, monkeypatch):
 
     source = tmp_path / "config.jp"
     source.write_text("[app]\nport: 80\n")
-    keys = iter("app.port\n443\ns\nns\nyq")
+    keys = iter("app.port\n-9223372036854775809\ns\nns\nyq")
     previews = []
 
     class Screen:
@@ -671,7 +671,7 @@ def test_tui_set_preview_requires_confirmation(tmp_path, monkeypatch):
     monkeypatch.setattr(tui, "_draw", draw)
     tui._preview(Screen(), "set", str(source))
     assert len(previews) == 2
-    assert jpcl.load(source)["app"]["port"] == 443
+    assert jpcl.load(source)["app"]["port"] == -9223372036854775809
 
 
 def test_ini_root_values():
@@ -688,3 +688,26 @@ def test_ini_root_values():
     assert formats.decode("ini", text) == document
     with pytest.raises(ValueError, match="conflicts"):
         formats.decode("ini", "app = 2\n[app]\nport = 80")
+
+
+def test_decimal_digit_limit():
+    import sys
+    from jpcl import formats
+
+    limit = sys.get_int_max_str_digits()
+    if limit:
+        digits = "9" * (limit + 1)
+        with pytest.raises(JPDecodeError, match="digit limit"):
+            jpcl.loads("id: " + digits)
+        with pytest.raises(ValueError):
+            formats.decode("ini", "id=" + digits)
+
+
+def test_yaml_exponent_strings():
+    from jpcl import formats
+
+    document = {"1e4": "1e4"}
+    text = formats.encode("yaml", document, 2)
+    assert text == '"1e4": "1e4"\n'
+    assert formats.decode("yaml", text) == document
+    assert formats.decode("yaml", "x: 1e4") == {"x": 10000.0}

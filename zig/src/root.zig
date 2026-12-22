@@ -62,12 +62,20 @@ pub fn dump(gpa: Allocator, io: Io, root: Object, path: []const u8, options: Str
 
 /// Write `data` to a temporary file, then rename it over `path`, so readers never see half a file.
 pub fn writeAtomic(io: Io, path: []const u8, data: []const u8) !void {
+    const permissions: ?Io.File.Permissions = if (Io.Dir.cwd().statFile(io, path, .{ .follow_symlinks = false })) |stat| if (stat.kind == .file) stat.permissions else return error.NotRegularFile else |err| switch (err) {
+        error.FileNotFound => null,
+        else => return err,
+    };
     var file = try Io.Dir.cwd().createFileAtomic(io, path, .{
         .make_path = true,
         .replace = true,
+        .permissions = permissions orelse .default_file,
     });
     defer file.deinit(io);
     try file.file.writeStreamingAll(io, data);
+    if (permissions) |mode| {
+        if (@import("builtin").os.tag != .windows) try file.file.setPermissions(io, @enumFromInt(@intFromEnum(mode) & 0o777));
+    }
     try file.replace(io);
 }
 

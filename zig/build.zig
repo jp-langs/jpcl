@@ -34,6 +34,8 @@ pub fn build(b: *std.Build) void {
         "-C",
         "../go",
         "build",
+        "-ldflags",
+        "-X github.com/jpcl-lang/jpcl/go/v2/internal/number.Target=zig",
         "-o",
         b.getInstallPath(.bin, ""),
         "./cmd/jpcli",

@@ -76,11 +76,17 @@ export async function dump(value: unknown, path: PathLike, options: DumpOptions 
   await fsp.mkdir(nodePath.dirname(file), { recursive: true });
   if (!atomic) return fsp.writeFile(file, text, ENCODING);
 
+  const target = await fsp.lstat(file).catch((error: NodeJS.ErrnoException) => {
+    if (error.code !== "ENOENT") throw error;
+    return undefined;
+  });
+  if (target && !target.isFile()) throw new Error("cannot replace symlink or non-regular file");
   const temp = tempName(file);
-  const handle = await fsp.open(temp, "wx");
+  const handle = await fsp.open(temp, "wx", 0o600);
   try {
     try {
       await handle.writeFile(text, ENCODING);
+      if (process.platform !== "win32") await handle.chmod((target?.mode ?? 0o600) & 0o777);
       await handle.sync();
     } finally {
       await handle.close();
@@ -105,12 +111,15 @@ export function dumpSync(value: unknown, path: PathLike, options: DumpOptions = 
 
 /** Replace a configuration file without widening its permissions. */
 export function writeAtomicSync(file: string, text: string): void {
-  const mode = fs.statSync(file, { throwIfNoEntry: false })?.mode ?? 0o600;
+  const target = fs.lstatSync(file, { throwIfNoEntry: false });
+  if (target && !target.isFile()) throw new Error("cannot replace symlink or non-regular file");
+  const mode = (target?.mode ?? 0o600) & 0o777;
   const temp = tempName(file);
-  const fd = fs.openSync(temp, "wx", mode & 0o777);
+  const fd = fs.openSync(temp, "wx", 0o600);
   try {
     try {
       fs.writeFileSync(fd, text, ENCODING);
+      if (process.platform !== "win32") fs.fchmodSync(fd, mode);
       fs.fsyncSync(fd);
     } finally {
       fs.closeSync(fd);

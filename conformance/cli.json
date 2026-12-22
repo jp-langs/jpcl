@@ -1,0 +1,78 @@
+{
+  "document": "[app]\nempty:\ndisabled:false\nzero:0\nlabel:\"Tea & snow 雪\"\nitems:[]\nchild:{field:true}\n\"two words\":\"\"\n",
+  "invalid": "app: [1, 2",
+  "escapedKeys": {
+    "source": "\"𐀀\":1\n\"\":1\n\"a\\\\b\":1\n\"a\\nb\":1\n\"a\\rb\":1\n\"~1\":1\n\"/key\":1",
+    "recursive": [
+      "/key",
+      "a\nb",
+      "a\rb",
+      "a\\\\b",
+      "~1",
+      "",
+      "𐀀"
+    ]
+  },
+  "inspection": {
+    "source": "~~ keep marker\n\"雪\": {}\n\"a.b\": {\"k/y~\":true}\na:{b:1.0, c:[{x:1}]}\nid:9223372036854775809\n",
+    "id": {"type": "integer", "decimal": "9223372036854775809"},
+    "root": [
+      "a",
+      "a.b",
+      "id",
+      "雪"
+    ],
+    "recursive": [
+      "a",
+      "a.b",
+      "a.c",
+      "a\\.b",
+      "a\\.b.k/y~",
+      "id",
+      "雪"
+    ],
+    "types": {
+      "app": "object",
+      "app.empty": "null",
+      "app.zero": "integer",
+      "app.label": "string",
+      "app.disabled": "boolean",
+      "app.items": "array"
+    }
+  },
+  "paths": [
+    {"path": "app", "status": 0},
+    {"path": "app.empty", "status": 0},
+    {"path": "app.disabled", "status": 0},
+    {"path": "app.zero", "status": 0},
+    {"path": "app.items", "status": 0},
+    {"path": "app.two words", "status": 0},
+    {"path": "app.child.field", "status": 0},
+    {"path": "missing", "status": 1},
+    {"path": "app.absent", "status": 1},
+    {"path": "app.items.0", "status": 1},
+    {"path": "app.disabled.child", "status": 1},
+    {"path": "app.empty.child", "status": 1}
+  ],
+  "usageErrors": [
+    [],
+    ["unknown-command"],
+    ["type", "-"],
+    ["keys", "-", "a", "b"],
+    ["keys", "-", "a..b"],
+    ["type", "--pointer", "-", "a.b"],
+    ["get", "--pointer", "-", "/a~2"],
+    ["has", "--pointer", "-", "/a//b"],
+    ["set", "--pointer", "-", "/", "1"],
+    ["has", "-"],
+    ["has", "-", "app..field"],
+    ["get", "-", "app..field"],
+    ["validate"],
+    ["validate", "--unknown", "-"],
+    ["validate", "-q", "--json", "-"],
+    ["fmt", "--write", "-"],
+    ["to-json", "-o"],
+    ["to-json", "-o", "", "-"],
+    ["fmt", "--indent", "-1", "-"]
+  ]
+}

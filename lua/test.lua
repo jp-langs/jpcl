@@ -43,9 +43,15 @@ assert(jpcl.loads(space .. "name" .. space .. ": " .. space .. "value" .. space)
 local numbers = jpcl.loads("x: -0x8000000000000000\ny: 0x7fffffffffffffff\nz: 0x8000000000000000")
 if math.maxinteger == 0x7fffffffffffffff then
     assert(numbers.x == math.mininteger and numbers.y == math.maxinteger)
-    assert(math.type(numbers.z) == "float" and numbers.z > numbers.y)
+    assert(jpcl.is_bigint(numbers.z))
+    assert(tostring(numbers.z) == "9223372036854775808")
 end
 
+local wide = jpcl.loads("id: -0x1_00000000_00000001")
+assert(tostring(wide.id) == "-18446744073709551617")
+assert(jpcl.loads(jpcl.dumps(wide)).id == wide.id)
+assert(not pcall(jpcl.dumps, wide.id))
+assert(not pcall(jpcl.loads, "id: -18446744073709551617\n[id]"))
 local path = os.tmpname()
 jpcl.dump({ tags = jpcl.array(), values = jpcl.object(), count = 1 }, path)
 local saved = jpcl.load(path)

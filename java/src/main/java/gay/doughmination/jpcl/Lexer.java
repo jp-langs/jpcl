@@ -547,22 +547,13 @@ final class Lexer {
                     return null;
                 }
                 BigInteger magnitude = new BigInteger(body.substring(2).replace("_", ""), base);
-                // Beyond 128 bits a radix literal stays a plain string, as in the Go, Zig and Rust ports
-                if (!Value.Int.fits(magnitude)) {
-                    return null;
-                }
                 return new Value.Int(negative ? magnitude.negate() : magnitude);
             }
         }
 
         String clean = text.replace("_", "");
         if (groupedDigits(text, signed ? 1 : 0) == text.length()) {
-            BigInteger integer = new BigInteger(clean);
-            if (Value.Int.fits(integer)) {
-                return new Value.Int(integer);
-            }
-            // Beyond 128 bits, fall back to a float, as the Go, Zig and Rust ports do
-            return new Value.Float(Double.parseDouble(clean));
+            return new Value.Int(new BigInteger(clean));
         }
         if (isFloat(text)) {
             return new Value.Float(Double.parseDouble(clean));

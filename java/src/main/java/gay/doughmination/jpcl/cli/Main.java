@@ -29,22 +29,29 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 
-/** The {@code jpcl} command: check, fmt, get, to-json and from-json. */
+/** The {@code jpcl} command: check, validate, fmt, get, has, type, keys, set, to-ini, from-ini, to-json and from-json. */
 public final class Main {
     static final String MAIN_USAGE = """
-        usage: jpcl [-h] [--version] {check,fmt,get,to-json,from-json} ...
+        usage: jpcl [-h] [--version] {check,validate,fmt,get,has,type,keys,set,to-ini,from-ini,to-json,from-json} ...
 
         Work with .jp configuration files.
 
         commands:
-          check       validate .jp files
+          check       validate .jp files (alias: validate, --json for JSON Lines)
           fmt         reformat .jp files (alias: format)
+          has         silent, exit 0 if a dotted path exists or 1 if missing
           get         print one value by dotted path
+          type        print the type of a value
+          keys        list keys (options: -r, --recursive, --json)
+          set         set a value (options: -w, --write, -r, --raw)
+          to-ini      convert .jp to INI
+          from-ini    convert INI to .jp
           to-json     convert .jp to JSON
           from-json   convert JSON to .jp
 
         options:
           -h, --help      show this help message and exit
+          --pointer       use /key paths with ~0 and ~1 escapes
           --version       show the version and exit
         """;
 
@@ -76,6 +83,8 @@ public final class Main {
         }
     }
 
+    private static final java.util.regex.Pattern INVALID_ESCAPE = java.util.regex.Pattern.compile("~(?![01])");
+    private static final Opt POINTER = Opt.flag("pointer", Opt.NONE);
     private static final Opt HELP = Opt.flag("help", 'h');
 
     @FunctionalInterface
@@ -105,8 +114,8 @@ public final class Main {
     private static final List<Command> COMMANDS = List.of(
         new Command(
             "check",
-            "usage: jpcl check [-q] files...\n\n  -q, --quiet     only report errors",
-            List.of(Opt.flag("quiet", 'q')),
+            "usage: jpcl check [-q] [--json] files...\n\n  -q, --quiet     only report errors\n  --json          one JSON object per file",
+            List.of(Opt.flag("quiet", 'q'), Opt.flag("json", Opt.NONE)),
             List.of("files..."),
             Main::runCheck
         ),
@@ -120,13 +129,55 @@ public final class Main {
             Main::runFmt
         ),
         new Command(
+            "has",
+            "usage: jpcl has file path\n\n  Silent, exit 0 if present or 1 if missing.",
+            List.of(POINTER),
+            List.of("file", "path"),
+            (cli, flags, files) -> runQuery(cli, flags, files, "has")
+        ),
+        new Command(
             "get",
             "usage: jpcl get [-r] file path\n\n"
                 + "  path            e.g. SERVER_ID.config.disabled_users\n"
                 + "  -r, --raw       print strings unquoted",
-            List.of(Opt.flag("raw", 'r')),
+            List.of(POINTER, Opt.flag("raw", 'r')),
             List.of("file", "path"),
-            Main::runGet
+            (cli, flags, files) -> runQuery(cli, flags, files, "get")
+        ),
+        new Command(
+            "type",
+            "usage: jpcl type [--pointer] file path",
+            List.of(POINTER),
+            List.of("file", "path"),
+            (cli, flags, files) -> runQuery(cli, flags, files, "type")
+        ),
+        new Command(
+            "keys",
+            "usage: jpcl keys [--json] [-r|--recursive] [--pointer] file [path]",
+            List.of(POINTER, Opt.flag("recursive", 'r'), Opt.flag("json", Opt.NONE)),
+            List.of("file"),
+            (cli, flags, files) -> runQuery(cli, flags, files, "keys")
+        ),
+        new Command(
+            "set",
+            "usage: jpcl set [-w|--write] [-r|--raw] [--pointer] file path json-value",
+            List.of(POINTER, Opt.flag("write", 'w'), Opt.flag("raw", 'r')),
+            List.of("file", "path", "value"),
+            Main::runSet
+        ),
+        new Command(
+            "to-ini",
+            "usage: jpcl to-ini [-o|--output FILE] file",
+            List.of(Opt.valued("output", 'o')),
+            List.of("file"),
+            Main::runToIni
+        ),
+        new Command(
+            "from-ini",
+            "usage: jpcl from-ini [-o|--output FILE] file",
+            List.of(Opt.valued("output", 'o')),
+            List.of("file"),
+            Main::runFromIni
         ),
         new Command(
             "to-json",
@@ -229,7 +280,11 @@ public final class Main {
             return 2;
         }
         String requestedName = argv.getFirst();
-        String name = requestedName.equals("format") ? "fmt" : requestedName;
+        String name = switch (requestedName) {
+            case "format" -> "fmt";
+            case "validate" -> "check";
+            default -> requestedName;
+        };
         if (name.equals("-h") || name.equals("--help")) {
             out(MAIN_USAGE);
             return 0;
@@ -245,7 +300,7 @@ public final class Main {
         if (found.isEmpty()) {
             err(firstLine(MAIN_USAGE)
                 + "\njpcl: error: invalid command '" + name
-                + "' (choose from check, fmt, get, to-json, from-json)\n");
+                + "' (choose from check, validate, fmt, get, has, type, keys, set, to-ini, from-ini, to-json, from-json)\n");
             return 2;
         }
         Command command = found.get();
@@ -255,6 +310,9 @@ public final class Main {
             Flags flags = parseArgs(command, argv.subList(1, argv.size()), positionals);
             if (flags.has("help")) {
                 out(command.usage() + "\n");
+                if (command.options().contains(POINTER)) {
+                    out("  --pointer       use /key paths with ~0 and ~1 escapes\n");
+                }
                 return 0;
             }
             checkPositionals(command, positionals);
@@ -311,14 +369,25 @@ public final class Main {
         }
     }
 
-    private int output(Flags flags, String text) throws IOException {
+    private int output(Flags flags, String input, String text) throws IOException, UsageError {
         Optional<String> path = flags.value("output");
-        if (path.isEmpty()) {
+        if (path.isEmpty() || path.get().equals("-")) {
             out(text);
             return 0;
         }
+        if (path.get().isEmpty()) {
+            throw new UsageError("empty output path");
+        }
         try {
-            Files.writeString(Path.of(path.get()), text, StandardCharsets.UTF_8);
+            Path destination = Path.of(path.get());
+            if (!input.equals("-") && Files.exists(destination) && Files.isSameFile(Path.of(input), destination)) {
+                throw new UsageError("output must differ from input");
+            }
+            Path parent = destination.toAbsolutePath().getParent();
+            if (parent == null || !Files.isDirectory(parent)) {
+                throw new IOException("invalid output directory");
+            }
+            Jpcl.writeAtomic(destination, text.getBytes(StandardCharsets.UTF_8));
         } catch (IOException error) {
             err(path.get() + ": cannot write file: " + describe(error, path.get()) + "\n");
             return 1;
@@ -352,7 +421,9 @@ public final class Main {
 
         for (int index = 0; index < argv.size(); index++) {
             String arg = argv.get(index);
-            if (optionsDone || arg.length() < 2 || !arg.startsWith("-")) {
+            boolean negative = command.name().equals("set") && positionals.size() == 2
+                && arg.matches("-[0-9].*");
+            if (negative || optionsDone || arg.length() < 2 || !arg.startsWith("-")) {
                 positionals.add(arg);
                 continue;
             }
@@ -412,6 +483,9 @@ public final class Main {
                 .toList();
             throw new UsageError("the following arguments are required: " + String.join(", ", missing));
         }
+        if (command.name().equals("keys") && given.size() == 2) {
+            return;
+        }
         if (!variadic && given.size() > names.size()) {
             List<String> extra = given.subList(names.size(), given.size());
             throw new UsageError("unrecognized arguments: " + String.join(" ", extra));
@@ -420,19 +494,42 @@ public final class Main {
 
     // Commands
 
-    private static int runCheck(Main cli, Flags flags, List<String> files) throws IOException {
-        int failures = 0;
+    private static int runCheck(Main cli, Flags flags, List<String> files) throws IOException, UsageError {
+        if (flags.has("quiet") && flags.has("json")) {
+            throw new UsageError("--quiet and --json cannot be combined");
+        }
+        int status = 0;
         for (String path : files) {
-            if (cli.read(path) == null) {
-                failures++;
+            String problem = null;
+            try {
+                byte[] input = path.equals("-") ? cli.stdin.readAll() : Files.readAllBytes(Path.of(path));
+                Jpcl.parseBytes(input, ParseOptions.DEFAULT);
+            } catch (JPDecodeException error) {
+                problem = error.withFilename(path.equals("-") ? "<stdin>" : path).getMessage();
+            } catch (IOException error) {
+                problem = path + ": cannot read file: " + describe(error, path);
+            }
+
+            if (problem != null) {
+                status = 1;
+            }
+            if (flags.has("json")) {
+                String file = Jpcl.toJson(Value.of(path), 0);
+                String detail = problem == null ? "" : ",\"error\":" + Jpcl.toJson(Value.of(problem), 0);
+                cli.out("{\"file\":" + file + ",\"valid\":" + (problem == null) + detail + "}\n");
+            } else if (problem != null) {
+                cli.err(problem + "\n");
             } else if (!flags.has("quiet")) {
                 cli.out("ok  " + path + "\n");
             }
         }
-        return failures > 0 ? 1 : 0;
+        return status;
     }
 
     private static int runFmt(Main cli, Flags flags, List<String> files) throws IOException, UsageError {
+        if (flags.has("write") && files.contains("-")) {
+            throw new UsageError("cannot rewrite stdin");
+        }
         StringifyOptions format = flags.format();
         int failures = 0;
         for (String path : files) {
@@ -444,6 +541,11 @@ public final class Main {
             String text = Jpcl.stringify(root, format);
             if (!flags.has("write") || path.equals("-")) {
                 cli.out(text);
+                continue;
+            }
+            if (Files.isSymbolicLink(Path.of(path))) {
+                cli.err(path + ": refusing to replace symbolic link\n");
+                failures++;
                 continue;
             }
             byte[] current = cli.readBytes(path);
@@ -467,24 +569,163 @@ public final class Main {
         return failures > 0 ? 1 : 0;
     }
 
-    private static int runGet(Main cli, Flags flags, List<String> positionals) throws IOException {
-        JPObject root = cli.read(positionals.get(0));
+    private static List<String> segments(Flags flags, List<String> args) throws UsageError {
+        if (args.size() == 1) {
+            return List.of();
+        }
+        String path = args.get(1);
+        boolean pointer = flags.has("pointer");
+        if (pointer && !path.startsWith("/")) {
+            throw new UsageError("pointer must start with /");
+        }
+        String[] names = pointer ? path.substring(1).split("/", -1) : path.split("\\.", -1);
+        List<String> result = new ArrayList<>();
+        for (String name : names) {
+            if (name.isEmpty()) {
+                throw new UsageError("empty key in path");
+            }
+            if (pointer) {
+                if (INVALID_ESCAPE.matcher(name).find()) {
+                    throw new UsageError("invalid pointer escape");
+                }
+                name = name.replace("~1", "/").replace("~0", "~");
+            }
+            result.add(name);
+        }
+        return result;
+    }
+
+    private static int runQuery(Main cli, Flags flags, List<String> args, String command)
+        throws IOException, UsageError {
+        List<String> names = segments(flags, args);
+        JPObject root = cli.read(args.getFirst());
         if (root == null) {
             return 1;
         }
-        String path = positionals.get(1);
-        Optional<Value> found = Jpcl.getPath(root, path);
-        if (found.isEmpty()) {
-            cli.err("no such path: " + path + "\n");
-            return 1;
+        Value value = root;
+        for (String name : names) {
+            Optional<Value> child = value.asObject().flatMap(object -> object.get(name));
+            if (child.isEmpty()) {
+                if (!command.equals("has")) {
+                    cli.err("no such path: " + args.get(1) + "\n");
+                }
+                return 1;
+            }
+            value = child.get();
         }
-        Value value = found.get();
-        if (value instanceof Value.Text(String text) && flags.has("raw")) {
-            cli.out(text + "\n");
-        } else {
-            cli.out(Jpcl.toJson(value, 2) + "\n");
+        switch (command) {
+            case "keys" -> {
+                if (!(value instanceof JPObject fields)) {
+                    cli.err("keys requires an object\n");
+                    return 1;
+                }
+                List<String> keys = new ArrayList<>();
+                collectKeys(fields, flags.has("recursive"), "", keys);
+                if (flags.has("json")) {
+                    List<String> quoted = keys.stream().map(key -> Jpcl.toJson(Value.of(key), 0)).toList();
+                    cli.out("[" + String.join(",", quoted) + "]\n");
+                } else {
+                    for (String key : keys) {
+                        cli.out(key.replace("\n", "\\n").replace("\r", "\\r") + "\n");
+                    }
+                }
+            }
+            case "type" -> cli.out(typeName(value) + "\n");
+            case "get" -> {
+                if (value instanceof Value.Text(String text) && flags.has("raw")) {
+                    cli.out(text + "\n");
+                } else {
+                    cli.out(Jpcl.toJson(value, 2) + "\n");
+                }
+            }
         }
         return 0;
+    }
+
+    private static void collectKeys(JPObject fields, boolean recursive, String prefix, List<String> result) {
+        List<String> keys = new ArrayList<>(fields.keys());
+        keys.sort((left, right) -> Arrays.compareUnsigned(
+            left.getBytes(StandardCharsets.UTF_8),
+            right.getBytes(StandardCharsets.UTF_8)
+        ));
+        for (String key : keys) {
+            String path = recursive ? prefix + key.replace("\\", "\\\\").replace(".", "\\.") : key;
+            result.add(path);
+            if (recursive && fields.get(key).orElseThrow() instanceof JPObject nested) {
+                collectKeys(nested, true, path + ".", result);
+            }
+        }
+    }
+
+    private static int runSet(Main cli, Flags flags, List<String> args) throws IOException, UsageError {
+        String file = args.getFirst();
+        if (flags.has("write") && file.equals("-")) {
+            throw new UsageError("cannot rewrite stdin");
+        }
+        List<String> names = segments(flags, args);
+        JPObject root = cli.read(file);
+        if (root == null) {
+            return 1;
+        }
+        try {
+            if (names.size() > Jpcl.MAX_DEPTH + 2) {
+                throw new JPException("set path exceeds nesting limit");
+            }
+            JPObject target = root;
+            for (String name : names.subList(0, names.size() - 1)) {
+                Value child = target.get(name).orElse(Value.Null.INSTANCE);
+                if (child.isNull()) {
+                    child = new JPObject();
+                    target.put(name, child);
+                }
+                if (!(child instanceof JPObject nested)) {
+                    throw new JPException("cannot descend into '" + name + "'");
+                }
+                target = nested;
+            }
+            String input = args.getLast();
+            target.put(names.getLast(), flags.has("raw") ? Value.of(input) : Jpcl.fromJson(input));
+            String formatted = Jpcl.stringify(root);
+            Jpcl.parse(formatted);
+            if (flags.has("write")) {
+                Jpcl.writeAtomic(Path.of(file), formatted.getBytes(StandardCharsets.UTF_8));
+            } else {
+                cli.out(formatted);
+            }
+            return 0;
+        } catch (JPException | IOException error) {
+            cli.err(error.getMessage() + "\n");
+            return 1;
+        }
+    }
+
+    private static int runToIni(Main cli, Flags flags, List<String> args) throws IOException, UsageError {
+        JPObject root = cli.read(args.getFirst());
+        if (root == null) {
+            return 1;
+        }
+        try {
+            return cli.output(flags, args.getFirst(), Ini.render(root));
+        } catch (JPException error) {
+            cli.err(error.getMessage() + "\n");
+            return 1;
+        }
+    }
+
+    private static int runFromIni(Main cli, Flags flags, List<String> args) throws IOException, UsageError {
+        byte[] bytes = cli.readBytes(args.getFirst());
+        if (bytes == null) {
+            return 1;
+        }
+        try {
+            String input = StandardCharsets.UTF_8.newDecoder().decode(java.nio.ByteBuffer.wrap(bytes)).toString();
+            String formatted = Jpcl.stringify(Ini.parse(input));
+            Jpcl.parse(formatted);
+            return cli.output(flags, args.getFirst(), formatted);
+        } catch (JPException | java.nio.charset.CharacterCodingException error) {
+            cli.err(error.getMessage() + "\n");
+            return 1;
+        }
     }
 
     private static int runToJson(Main cli, Flags flags, List<String> positionals) throws IOException, UsageError {
@@ -493,7 +734,7 @@ public final class Main {
         if (root == null) {
             return 1;
         }
-        return cli.output(flags, Jpcl.toJson(root, indent) + "\n");
+        return cli.output(flags, positionals.getFirst(), Jpcl.toJson(root, indent) + "\n");
     }
 
     private static int runFromJson(Main cli, Flags flags, List<String> positionals) throws IOException, UsageError {
@@ -520,13 +761,23 @@ public final class Main {
             return 1;
         }
         if (!(parsed instanceof JPObject root)) {
-            cli.err("the top level of a .jp document must be an object, got '" + typeName(parsed) + "'\n");
+            cli.err("the top level of a .jp document must be an object, got '" + jsonTypeName(parsed) + "'\n");
             return 1;
         }
-        return cli.output(flags, Jpcl.stringify(root, format));
+        return cli.output(flags, positionals.getFirst(), Jpcl.stringify(root, format));
     }
 
     private static String typeName(Value value) {
+        return switch (value) {
+            case Value.Int ignored -> "integer";
+            case Value.Float ignored -> "float";
+            case Value.Array ignored -> "array";
+            case JPObject ignored -> "object";
+            default -> jsonTypeName(value);
+        };
+    }
+
+    private static String jsonTypeName(Value value) {
         return switch (value) {
             case Value.Null ignored -> "null";
             case Value.Bool ignored -> "boolean";

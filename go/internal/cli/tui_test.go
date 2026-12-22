@@ -21,7 +21,7 @@ func TestKeyboardConversion(t *testing.T) {
 		t.Fatal(err)
 	}
 	app := tview.NewApplication().SetScreen(screen)
-	input := sampleFile(t, "[server]\nname: \"example\"\n")
+	input := sampleFile(t, "[server]\nname: \"yes\"\nid: 9223372036854775809\n")
 	output := filepath.Join(filepath.Dir(input), "test.yaml")
 	showForm(app, "to-yaml", app.Stop)
 	done := make(chan error, 1)
@@ -50,7 +50,7 @@ func TestKeyboardConversion(t *testing.T) {
 		t.Fatal("TUI did not exit")
 	}
 	data, err := os.ReadFile(output)
-	if err != nil || !strings.Contains(string(data), "name: example") {
+	if err != nil || !strings.Contains(string(data), `name: "yes"`) || !strings.Contains(string(data), "9223372036854775809") {
 		t.Fatalf("%s %v", data, err)
 	}
 }

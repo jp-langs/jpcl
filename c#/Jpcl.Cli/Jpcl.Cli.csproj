@@ -26,6 +26,7 @@ SPDX-License-Identifier: MIT
   <ItemGroup>
     <PackageReference Include="YamlDotNet" Version="16.3.0" />
     <PackageReference Include="Tomlyn" Version="0.19.0" />
+    <InternalsVisibleTo Include="Jpcl.Tests" />
     <ProjectReference Include="../Jpcl/Jpcl.csproj" />
     <None Include="../README.md" Pack="true" PackagePath="/" />
   </ItemGroup>

@@ -230,7 +230,11 @@ class Parser:
             return self._parse_array()
         if char in "\"'":
             return lexer.scan_string()
-        return interpret_bare(lexer.scan_until(VALUE_END))
+        start = lexer.pos
+        try:
+            return interpret_bare(lexer.scan_until(VALUE_END))
+        except OverflowError as error:
+            raise lexer.error(str(error), start) from error
 
     # Containers
 

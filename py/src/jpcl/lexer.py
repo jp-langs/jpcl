@@ -15,6 +15,8 @@ stream; the parser drives the lexer directly.
 
 from __future__ import annotations
 
+import re
+
 from .errors import JPDecodeError
 
 __all__ = ["Lexer", "interpret_bare", "KEYWORDS"]
@@ -101,6 +103,9 @@ def _parse_number(text: str) -> int | float:
     try:
         return int(text, 10)
     except ValueError:
+        # int() also raises for valid literals over the runtime digit limit.
+        if re.fullmatch(r"\d(?:_?\d)*", body):
+            raise OverflowError("integer exceeds Python's decimal digit limit") from None
         return float(text)
 
 

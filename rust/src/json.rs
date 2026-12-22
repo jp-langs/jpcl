@@ -348,9 +348,10 @@ impl Reader<'_> {
         let text = &self.text[start..self.pos];
 
         if is_integer {
-            if let Ok(integer) = text.parse::<i128>() {
-                return Ok(Value::Integer(integer));
-            }
+            return text
+                .parse::<i128>()
+                .map(Value::Integer)
+                .map_err(|_| self.error("integer outside signed 128-bit range"));
         }
 
         text.parse::<f64>()

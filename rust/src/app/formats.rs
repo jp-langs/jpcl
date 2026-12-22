@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: MIT
 
 use super::{Cli, CliError, Flags};
-use serde_json::Value;
+use jpcl::{Object, Value};
 use std::io::Error;
 
 type ResultText = Result<String, Box<dyn std::error::Error>>;
@@ -35,26 +35,35 @@ pub(super) fn convert(
 }
 
 fn export(command: &str, root: jpcl::Value) -> ResultText {
+    if command == "to-ini" {
+        return to_ini(&root);
+    }
+    // JSON is YAML 1.2 flow syntax and quotes all strings, including keys.
+    if command == "to-yaml" {
+        let output = jpcl::to_json(&root, 2);
+        if super::yaml::decode(&output)? != root {
+            return Err("value cannot be converted without loss".into());
+        }
+        return Ok(output + "\n");
+    }
     let json = jpcl::to_json(&root, 0);
-    let data: Value = serde_json::from_str(&json)?;
-    // Reject numbers outside the interchange representation.
+    let data: serde_json::Value = serde_json::from_str(&json)?;
     if jpcl::from_json(&data.to_string())? != root {
         return Err("value cannot be converted without loss".into());
     }
-    match command {
-        "to-yaml" => Ok(serde_yaml_ng::to_string(&data)?),
-        "to-toml" => Ok(toml::to_string_pretty(&data)?),
-        _ => to_ini(&data),
-    }
+    Ok(toml::to_string_pretty(&data)?)
 }
 
 fn import(command: &str, bytes: &[u8]) -> ResultText {
     let text = std::str::from_utf8(bytes)?;
-    let data: Value = match command {
-        "from-yaml" => serde_yaml_ng::from_str(text)?,
-        "from-toml" => toml::from_str(text)?,
+    let data = match command {
+        "from-yaml" => super::yaml::decode(text)?,
+        "from-toml" => {
+            let data: serde_json::Value = toml::from_str(text)?;
+            jpcl::from_json(&data.to_string())?
+        }
         _ => {
-            let mut data = Value::Object(Default::default());
+            let mut data = Object::new();
             for (section, entries) in &ini::Ini::load_from_str_opt(
                 text,
                 ini::ParseOption {
@@ -63,28 +72,32 @@ fn import(command: &str, bytes: &[u8]) -> ResultText {
                     ..Default::default()
                 },
             )? {
-                let target = match section {
-                    Some(name) => &mut data[name],
-                    None => &mut data,
-                };
-                if target.is_null() {
-                    *target = Value::Object(Default::default());
-                }
-                let map = target
-                    .as_object_mut()
-                    .ok_or("INI section conflicts with key")?;
+                let mut map = Object::new();
                 for (key, raw) in entries {
-                    let value =
-                        serde_json::from_str(raw).unwrap_or_else(|_| Value::String(raw.into()));
-                    if map.insert(key.into(), value).is_some() {
+                    // Check JSON syntax without interpreting numbers. A valid
+                    // JSON value outside JPCL's range must not become a string.
+                    let value = if serde_json::from_str::<&serde_json::value::RawValue>(raw).is_ok()
+                    {
+                        jpcl::from_json(raw)?
+                    } else {
+                        Value::String(raw.into())
+                    };
+                    if map.insert(key, value).is_some() {
                         return Err("duplicate INI key".into());
                     }
                 }
+                if let Some(name) = section {
+                    if data.insert(name, Value::Object(map)).is_some() {
+                        return Err("duplicate INI section or conflicting key".into());
+                    }
+                } else {
+                    data = map;
+                }
             }
-            data
+            Value::Object(data)
         }
     };
-    let jpcl::Value::Object(root) = jpcl::from_json(&data.to_string())? else {
+    let Value::Object(root) = data else {
         return Err("expected an object at the top level".into());
     };
     Ok(jpcl::stringify(&root, &Default::default()))
@@ -93,16 +106,16 @@ fn import(command: &str, bytes: &[u8]) -> ResultText {
 fn to_ini(data: &Value) -> ResultText {
     let mut output = String::new();
     let entries = data.as_object().unwrap();
-    for (key, value) in entries {
-        if !value.is_object() {
+    for (key, value) in entries.iter() {
+        if value.as_object().is_none() {
             append(&mut output, key, value)?;
         }
     }
-    for (section, value) in entries {
+    for (section, value) in entries.iter() {
         if let Some(map) = value.as_object() {
             validate(section)?;
             output.push_str(&format!("[{section}]\n"));
-            for (key, field) in map {
+            for (key, field) in map.iter() {
                 append(&mut output, key, field)?;
             }
         }
@@ -122,6 +135,10 @@ fn validate(key: &str) -> std::io::Result<()> {
 
 fn append(output: &mut String, key: &str, value: &Value) -> std::io::Result<()> {
     validate(key)?;
-    output.push_str(&format!("{key}={value}\n"));
+    let json = jpcl::to_json(value, 0).replace('\n', "");
+    if jpcl::from_json(&json).as_ref() != Ok(value) {
+        return Err(Error::other("value cannot be converted without loss"));
+    }
+    output.push_str(&format!("{key}={json}\n"));
     Ok(())
 }

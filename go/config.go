@@ -7,6 +7,7 @@ package jpcl
 import (
 	"errors"
 	"fmt"
+	"math/big"
 	"os"
 	"strings"
 )
@@ -175,6 +176,13 @@ func deepCopy(obj *Object) *Object {
 
 func deepCopyValue(v any) any {
 	switch t := v.(type) {
+	case big.Int:
+		return *new(big.Int).Set(&t)
+	case *big.Int:
+		if t != nil {
+			return new(big.Int).Set(t)
+		}
+		return t
 	case *Object:
 		return deepCopy(t)
 	case []any:

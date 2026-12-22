@@ -11,10 +11,21 @@ namespace Jpcl;
 
 internal static class Program
 {
-    private const string Usage = """
-        usage: jpcl <command> [options]
-          check [-q|--quiet] files...
+    private static readonly Encoding StrictUtf8 = new UTF8Encoding(false, true);
+
+#if jpcli
+    private const string CommandName = "jpcli";
+#else
+    private const string CommandName = "jpcl";
+#endif
+
+    private const string Usage = $"""
+        usage: {CommandName} <command> [options]
+          check (alias: validate) [-q|--quiet|--json] files...
           fmt [-w|--write] [--indent N] [--width N] [--sort-keys] files...
+          keys [--json] [-r|--recursive] file [path]
+          type file path
+          has file path    silent, exit 0 if present or 1 if missing
           get [-r|--raw] file path
           to-json [-o|--output FILE] [--indent N] file
           from-json [-o|--output FILE] [--indent N] [--width N] [--sort-keys] file
@@ -22,12 +33,15 @@ internal static class Program
           to-yaml | to-ini | to-toml [-o FILE] file
           from-yaml | from-ini | from-toml [-o FILE] file
           tui         open the interactive editor
+          --pointer   use /key paths with ~0 and ~1 escapes for keys, type, get, has and set
+          -h, --help  show usage
+          --version   show the version
         Use '-' for stdin. 'format' is an alias for 'fmt'.
         """;
 
     public static int Main(string[] args)
     {
-        Console.InputEncoding = Encoding.UTF8;
+        Console.InputEncoding = StrictUtf8;
         Console.OutputEncoding = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false);
 
 #if jptui
@@ -37,21 +51,28 @@ internal static class Program
 #endif
     }
 
-    private static int RunCommand(string[] args)
+    internal static int RunCommand(string[] args)
     {
-        if (args.Length == 0 || args[0] is "-h" or "--help")
+        if (args.Length == 0)
+            return UsageError("a command is required");
+        if (args[0] is "-h" or "--help")
         {
             Console.WriteLine(Usage);
             return 0;
         }
         if (args[0] == "--version")
         {
-            Console.WriteLine($"jpcl {Assembly.GetExecutingAssembly().GetName().Version!.ToString(3)}");
+            Console.WriteLine($"{CommandName} {Assembly.GetExecutingAssembly().GetName().Version!.ToString(3)}");
             return 0;
         }
 
-        string command = args[0] == "format" ? "fmt" : args[0];
-        if (command is not ("check" or "fmt" or "get" or "to-json" or "from-json" or "set"
+        string command = args[0] switch
+        {
+            "format" => "fmt",
+            "validate" => "check",
+            _ => args[0],
+        };
+        if (command is not ("check" or "fmt" or "get" or "has" or "type" or "keys" or "to-json" or "from-json" or "set"
             or "to-yaml" or "from-yaml" or "to-toml" or "from-toml" or "to-ini" or "from-ini"))
             return UsageError($"unknown command '{command}'");
 
@@ -66,10 +87,22 @@ internal static class Program
             if (!options.ValidCount(command))
                 return UsageError($"wrong number of arguments for '{command}'");
 
+            if (command is "get" or "has" or "set" or "keys" or "type")
+                options.ParsePath();
+            if (options.Quiet && options.Json)
+                return UsageError("--quiet and --json cannot be combined");
+            if (command == "fmt" && options.Write && options.Files.Contains("-"))
+                return UsageError("cannot rewrite stdin");
+            if (options.Output == "")
+                return UsageError("empty output path");
+            if (options.Output is not (null or "-") && options.Files[0] != "-"
+                && SamePath(options.Files[0], options.Output))
+                return UsageError("output must differ from input");
+
             return command switch
             {
                 "check" or "fmt" => ProcessFiles(command, options),
-                "get" => Get(options),
+                "get" or "has" or "type" or "keys" => Query(options, command),
                 "to-json" => Output(JsonConversion.Render(Read(options.Files[0]), options.Indent) + "\n", options),
                 "from-json" => Output(Jpcl.Stringify(
                     JsonConversion.Parse(ReadText(options.Files[0])),
@@ -101,7 +134,19 @@ internal static class Program
         error is IOException or UnauthorizedAccessException or JpDecodeException
             or JpEncodeException or JsonException or OverflowException;
 
-    private static string ReadText(string path) => path == "-" ? Console.In.ReadToEnd() : File.ReadAllText(path);
+    private static string ReadText(string path)
+    {
+        try
+        {
+            if (path == "-")
+                return Console.In.ReadToEnd();
+            return StrictUtf8.GetString(File.ReadAllBytes(path));
+        }
+        catch (DecoderFallbackException error)
+        {
+            throw new IOException($"{path}: invalid UTF-8", error);
+        }
+    }
 
     private static Dictionary<string, object?> Read(string path) =>
         Jpcl.Parse(ReadText(path), new ParseOptions(Filename: path == "-" ? "<stdin>" : path));
@@ -113,11 +158,19 @@ internal static class Program
         {
             try
             {
+                if (options.Write)
+                    Jpcl.CheckDestination(path);
                 string input = ReadText(path);
                 var document = Jpcl.Parse(input, new ParseOptions(Filename: path == "-" ? "<stdin>" : path));
                 if (command == "check")
                 {
-                    if (!options.Quiet)
+                    if (options.Json)
+                        Console.WriteLine(JsonSerializer.Serialize(new
+                        {
+                            file = path,
+                            valid = true,
+                        }));
+                    else if (!options.Quiet)
                         Console.WriteLine($"ok  {path}");
                     continue;
                 }
@@ -133,7 +186,15 @@ internal static class Program
             }
             catch (Exception error) when (IsDocumentError(error))
             {
-                Console.Error.WriteLine(error.Message);
+                if (options.Json)
+                    Console.WriteLine(JsonSerializer.Serialize(new
+                    {
+                        file = path,
+                        valid = false,
+                        error = error.Message,
+                    }));
+                else
+                    Console.Error.WriteLine(error.Message);
                 exitCode = 1;
             }
         }
@@ -147,9 +208,7 @@ internal static class Program
             return UsageError("cannot rewrite stdin");
         var root = Read(file);
         var target = root;
-        var keys = options.Files[1].Split('.');
-        if (keys.Any(string.IsNullOrEmpty))
-            return UsageError("empty key in path");
+        var keys = options.Segments;
         foreach (var key in keys[..^1])
         {
             if (target.GetValueOrDefault(key) is null)
@@ -167,19 +226,76 @@ internal static class Program
         return 0;
     }
 
-    private static int Get(Arguments options)
+    private static int Query(Arguments options, string command)
     {
         object? value = Read(options.Files[0]);
-        string path = options.Files[1];
-        foreach (string segment in path.Split('.'))
+        foreach (string segment in options.Segments)
         {
             if (value is Dictionary<string, object?> mapping && mapping.TryGetValue(segment, out value))
                 continue;
-            Console.Error.WriteLine($"no such path: {path}");
+            if (command != "has")
+                Console.Error.WriteLine($"no such path: {options.Files[1]}");
             return 1;
         }
-        Console.WriteLine(options.Raw && value is string text ? text : JsonConversion.Render(value, 2));
+
+        switch (command)
+        {
+            case "type":
+                Console.WriteLine(value switch
+                {
+                    null => "null",
+                    string => "string",
+                    bool => "boolean",
+                    long or System.Numerics.BigInteger => "integer",
+                    double => "float",
+                    List<object?> => "array",
+                    Dictionary<string, object?> => "object",
+                    _ => throw new JpEncodeException("unknown value type"),
+                });
+                break;
+            case "keys":
+                if (value is not Dictionary<string, object?> fields)
+                    throw new JpEncodeException("keys requires an object");
+                var names = Keys(fields, options.Recursive, "");
+                if (options.Json)
+                    Console.WriteLine(JsonSerializer.Serialize(names));
+                else
+                    foreach (string name in names)
+                        Console.WriteLine(name.Replace("\n", "\\n").Replace("\r", "\\r"));
+                break;
+            case "get":
+                Console.WriteLine(options.Raw && value is string text ? text : JsonConversion.Render(value, 2));
+                break;
+        }
         return 0;
+    }
+
+    private static readonly IComparer<byte[]> Utf8Order = Comparer<byte[]>.Create(
+        (left, right) => left.AsSpan().SequenceCompareTo(right)
+    );
+
+    private static IEnumerable<string> Keys(
+        Dictionary<string, object?> fields,
+        bool recursive,
+        string prefix)
+    {
+        foreach (string key in fields.Keys.OrderBy(key => StrictUtf8.GetBytes(key), Utf8Order))
+        {
+            string path = recursive ? prefix + key.Replace("\\", "\\\\").Replace(".", "\\.") : key;
+            yield return path;
+            if (recursive && fields[key] is Dictionary<string, object?> nested)
+                foreach (string child in Keys(nested, true, path + "."))
+                    yield return child;
+        }
+    }
+
+    private static bool SamePath(string input, string output)
+    {
+        if (File.Exists(input) && File.Exists(output))
+            return FileIdentity.Read(input) == FileIdentity.Read(output);
+
+        return string.Equals(Path.GetFullPath(input), Path.GetFullPath(output),
+            OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
     }
 
     private static int Output(string text, Arguments options)
@@ -195,6 +311,10 @@ internal static class Program
     {
         public List<string> Files { get; } = [];
         public bool Help { get; private set; }
+        public bool Recursive { get; private set; }
+        public bool Pointer { get; private set; }
+        public string[] Segments { get; private set; } = [];
+        public bool Json { get; private set; }
         public bool Quiet { get; private set; }
         public bool Write { get; private set; }
         public bool Raw { get; private set; }
@@ -207,10 +327,34 @@ internal static class Program
         public bool ValidCount(string command) => command switch
         {
             "check" or "fmt" => Files.Count > 0,
-            "get" => Files.Count == 2,
+            "keys" => Files.Count is 1 or 2,
+            "get" or "has" or "type" => Files.Count == 2,
             "set" => Files.Count == 3,
             _ => Files.Count == 1,
         };
+
+        public void ParsePath()
+        {
+            if (Files.Count == 1)
+                return;
+
+            string path = Files[1];
+            if (Pointer && !path.StartsWith('/'))
+                throw new ArgumentException("pointer must start with /");
+            Segments = Pointer ? path[1..].Split('/') : path.Split('.');
+            if (Segments.Any(string.IsNullOrEmpty))
+                throw new ArgumentException("empty key in path");
+            if (!Pointer)
+                return;
+
+            for (int index = 0; index < Segments.Length; index++)
+            {
+                string part = Segments[index];
+                if (System.Text.RegularExpressions.Regex.IsMatch(part, "~(?![01])"))
+                    throw new ArgumentException("invalid pointer escape");
+                Segments[index] = part.Replace("~1", "/").Replace("~0", "~");
+            }
+        }
 
         public static Arguments Parse(string command, string[] args)
         {
@@ -220,7 +364,9 @@ internal static class Program
             for (int index = 1; index < args.Length; index++)
             {
                 string argument = args[index];
-                if (positionalOnly || argument == "-" || !argument.StartsWith('-'))
+                bool negativeValue = command == "set" && options.Files.Count == 2
+                    && argument is ['-', >= '0' and <= '9', ..];
+                if (positionalOnly || negativeValue || argument == "-" || !argument.StartsWith('-'))
                 {
                     options.Files.Add(argument);
                     continue;
@@ -238,6 +384,15 @@ internal static class Program
                     case "-h" or "--help" when parts.Length == 1:
                         options.Help = true;
                         return options;
+                    case "--pointer" when parts.Length == 1 && command is ("get" or "set" or "has" or "type" or "keys"):
+                        options.Pointer = true;
+                        break;
+                    case "-r" or "--recursive" when command == "keys" && parts.Length == 1:
+                        options.Recursive = true;
+                        break;
+                    case "--json" when command is ("check" or "keys") && parts.Length == 1:
+                        options.Json = true;
+                        break;
                     case "-q" or "--quiet" when command == "check" && parts.Length == 1:
                         options.Quiet = true;
                         break;

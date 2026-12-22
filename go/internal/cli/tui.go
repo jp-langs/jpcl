@@ -6,8 +6,8 @@ package cli
 
 import (
 	"fmt"
+	"github.com/jpcl-lang/jpcl/go/v2/internal/atomicfile"
 	"os"
-	"path/filepath"
 	"strings"
 
 	"github.com/gdamore/tcell/v2"
@@ -26,6 +26,9 @@ func TUI() {
 	quit := func() { app.Stop() }
 	menu.SetDoneFunc(quit)
 	for _, action := range registry {
+		if action.name == "type" || action.name == "keys" {
+			continue
+		}
 		menu.AddItem(fmt.Sprintf("%-12s %s", action.name, action.help), "", 0, func() {
 			showForm(app, action.name, home)
 		})
@@ -52,13 +55,13 @@ func showForm(app *tview.Application, name string, home func()) {
 	raw := tview.NewCheckbox().SetLabel("Literal string")
 	output := tview.NewInputField().SetLabel("Save as")
 	form.AddFormItem(input)
-	if name == "set" || name == "get" {
+	if name == "set" || name == "get" || name == "has" {
 		form.AddFormItem(path)
 	}
 	if name == "set" {
 		form.AddFormItem(value).AddFormItem(raw)
 	}
-	if name != "check" && name != "get" {
+	if name != "check" && name != "get" && name != "has" {
 		form.AddFormItem(output)
 	}
 	back := func() { app.SetRoot(center(form, 70, form.GetFormItemCount()*2+7), true) }
@@ -72,7 +75,7 @@ func showForm(app *tview.Application, name string, home func()) {
 			file = "./-"
 		}
 		args = append(args, "--", file)
-		if name == "get" || name == "set" {
+		if name == "get" || name == "has" || name == "set" {
 			args = append(args, path.GetText())
 		}
 		if name == "set" {
@@ -80,6 +83,14 @@ func showForm(app *tview.Application, name string, home func()) {
 		}
 		var result, problem strings.Builder
 		code := run(args, &result, &problem, strings.NewReader(""))
+		if name == "has" && problem.Len() == 0 {
+			if code == 0 {
+				result.WriteString("Path exists")
+			} else {
+				result.WriteString("Path missing")
+			}
+			code = 0
+		}
 		preview := tview.NewTextView().SetText(result.String())
 		preview.SetBorder(true).SetTitle(" Preview • ↑↓ scroll • Esc back ")
 		target := output.GetText()
@@ -130,17 +141,5 @@ func showForm(app *tview.Application, name string, home func()) {
 }
 
 func savePreview(target, text string) error {
-	tmp, err := os.CreateTemp(filepath.Dir(target), ".jptui-*.tmp")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(tmp.Name())
-	if _, err := tmp.WriteString(text); err != nil {
-		tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	return os.Rename(tmp.Name(), target)
+	return atomicfile.Write(target, text)
 }

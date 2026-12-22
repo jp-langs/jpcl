@@ -11,16 +11,20 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"math/big"
 	"os"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	jpcl "github.com/jpcl-lang/jpcl/go/v2"
+	"github.com/jpcl-lang/jpcl/go/v2/internal/number"
 )
 
-const checkUsage = `usage: jpcli check [-q] files...
+const checkUsage = `usage: jpcli check [-q | --json] files...
 
-  -q, --quiet     only report errors`
+  -q, --quiet     only report errors
+  --json          emit one JSON result per file`
 
 const fmtUsage = `usage: jpcli fmt [-w] [--indent N] [--width N] [--sort-keys] files...
 
@@ -29,7 +33,7 @@ const fmtUsage = `usage: jpcli fmt [-w] [--indent N] [--width N] [--sort-keys] f
   --width N       column budget for inline arrays (default 88)
   --sort-keys     sort keys alphabetically`
 
-const getUsage = `usage: jpcli get [-r] file path
+const getUsage = `usage: jpcli get [--pointer] [-r] file path
 
   path            e.g. SERVER_ID.config.disabled_users
   -r, --raw       print strings unquoted`
@@ -53,12 +57,15 @@ type command struct {
 }
 
 var registry = []command{
-	{"check", "validate .jp files", cmdCheck},
+	{"check", "validate .jp files (alias: validate, --json for JSON Lines)", cmdCheck},
 	{"fmt", "reformat .jp files (alias: format)", cmdFmt},
-	{"get", "print one value by dotted path", cmdGet},
+	{"get", "print one value by dotted path", inspect("get")},
 	{"to-json", "convert .jp to JSON", cmdToJSON},
 	{"from-json", "convert JSON to .jp", cmdFromJSON},
 	{"set", "set a dotted path", cmdSet},
+	{"has", "silent path test (0 present, 1 missing)", inspect("has")},
+	{"keys", "list object keys", inspect("keys")},
+	{"type", "print the value type", inspect("type")},
 }
 
 func run(args []string, stdout, stderr io.Writer, stdin io.Reader) int {
@@ -68,6 +75,8 @@ func run(args []string, stdout, stderr io.Writer, stdin io.Reader) int {
 	}
 	name, rest := args[0], args[1:]
 	switch name {
+	case "validate":
+		name = "check"
 	case "format":
 		name = "fmt"
 	case "-h", "--help":
@@ -128,16 +137,73 @@ func formatOptions(indent, width int, sortKeys bool) jpcl.StringifyOptions {
 	return jpcl.StringifyOptions{Indent: indent, Width: width, SortKeys: sortKeys}
 }
 
-func writeOutput(output, text string, stdout, stderr io.Writer) int {
-	if output == "" {
-		fmt.Fprint(stdout, text)
+func writeOutput(input, output, text string, stdout, stderr io.Writer) int {
+	if output == "" || output == "-" {
+		if _, err := fmt.Fprint(stdout, text); err != nil {
+			fmt.Fprintln(stderr, err)
+			return 1
+		}
 		return 0
 	}
-	if err := os.WriteFile(output, []byte(text), 0o644); err != nil {
+	if input != "-" {
+		source, readErr := os.Stat(input)
+		target, statErr := os.Stat(output)
+		if input == output || (readErr == nil && statErr == nil && os.SameFile(source, target)) {
+			fmt.Fprintln(stderr, "output must differ from input")
+			return 2
+		}
+	}
+	if err := savePreview(output, text); err != nil {
 		fmt.Fprintln(stderr, err)
 		return 1
 	}
 	return 0
+}
+
+// Allow options on either side of positional arguments. The flag package
+// stops at the first positional, so collect option arguments in pairs.
+func parseFlags(fs *flag.FlagSet, args []string) error {
+	var options, positional []string
+	for len(args) > 0 {
+		arg := args[0]
+		args = args[1:]
+		if arg == "--" {
+			positional = append(positional, args...)
+			break
+		}
+		negative := fs.Name() == "set" && len(positional) == 2 && len(arg) > 1 && arg[1] >= '0' && arg[1] <= '9'
+		if !strings.HasPrefix(arg, "-") || arg == "-" || negative {
+			positional = append(positional, arg)
+			continue
+		}
+		options = append(options, arg)
+		name, _, inline := strings.Cut(strings.TrimLeft(arg, "-"), "=")
+		if !inline && (name == "o" || name == "output" || name == "indent" || name == "width") {
+			if len(args) == 0 {
+				return fmt.Errorf("missing value for %s", arg)
+			}
+			options = append(options, args[0])
+			args = args[1:]
+		}
+	}
+	if err := fs.Parse(append(append(options, "--"), positional...)); err != nil {
+		return err
+	}
+	emptyOutput := false
+	fs.Visit(func(option *flag.Flag) {
+		if (option.Name == "o" || option.Name == "output") && option.Value.String() == "" {
+			emptyOutput = true
+		}
+	})
+	if emptyOutput {
+		return fmt.Errorf("empty output path")
+	}
+	for _, name := range []string{"indent", "width"} {
+		if option := fs.Lookup(name); option != nil && strings.HasPrefix(option.Value.String(), "-") {
+			return fmt.Errorf("--%s must be nonnegative", name)
+		}
+	}
+	return nil
 }
 
 // Commands
@@ -145,12 +211,13 @@ func writeOutput(output, text string, stdout, stderr io.Writer) int {
 func cmdCheck(args []string, stdout, stderr io.Writer, stdin io.Reader) int {
 	fs := flag.NewFlagSet("check", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
+	machine := fs.Bool("json", false, "emit JSON Lines")
 	quiet := fs.Bool("q", false, "only report errors")
 	fs.BoolVar(quiet, "quiet", false, "only report errors")
 	help := fs.Bool("h", false, "show help")
 	fs.BoolVar(help, "help", false, "show help")
 
-	if err := fs.Parse(args); err != nil {
+	if err := parseFlags(fs, args); err != nil {
 		fmt.Fprintf(stderr, "%s\njpcli check: error: %v\n", firstLine(checkUsage), err)
 		return 2
 	}
@@ -164,10 +231,31 @@ func cmdCheck(args []string, stdout, stderr io.Writer, stdin io.Reader) int {
 		return 2
 	}
 
+	if *machine && *quiet {
+		fmt.Fprintln(stderr, "--json and --quiet cannot be combined")
+		return 2
+	}
 	failures := 0
 	for _, path := range files {
-		if _, err := readInput(path, stdin); err != nil {
+		_, err := readInput(path, stdin)
+		if err != nil {
 			failures++
+		}
+		if *machine {
+			result := map[string]any{
+				"file":  path,
+				"valid": err == nil,
+			}
+			if err != nil {
+				result["error"] = err.Error()
+			}
+			if err := json.NewEncoder(stdout).Encode(result); err != nil {
+				fmt.Fprintln(stderr, err)
+				return 1
+			}
+			continue
+		}
+		if err != nil {
 			fmt.Fprintln(stderr, err)
 			continue
 		}
@@ -192,7 +280,7 @@ func cmdFmt(args []string, stdout, stderr io.Writer, stdin io.Reader) int {
 	help := fs.Bool("h", false, "show help")
 	fs.BoolVar(help, "help", false, "show help")
 
-	if err := fs.Parse(args); err != nil {
+	if err := parseFlags(fs, args); err != nil {
 		fmt.Fprintf(stderr, "%s\njpcli fmt: error: %v\n", firstLine(fmtUsage), err)
 		return 2
 	}
@@ -206,6 +294,14 @@ func cmdFmt(args []string, stdout, stderr io.Writer, stdin io.Reader) int {
 		return 2
 	}
 
+	if *write {
+		for _, path := range files {
+			if path == "-" {
+				fmt.Fprintln(stderr, "--write requires a file")
+				return 2
+			}
+		}
+	}
 	format := formatOptions(*indent, *width, *sortKeys)
 	failures := 0
 	for _, path := range files {
@@ -222,6 +318,11 @@ func cmdFmt(args []string, stdout, stderr io.Writer, stdin io.Reader) int {
 			continue
 		}
 		if *write && path != "-" {
+			if info, err := os.Lstat(path); err != nil || !info.Mode().IsRegular() {
+				fmt.Fprintln(stderr, "refusing to replace nonregular file:", path)
+				failures++
+				continue
+			}
 			if current, err := os.ReadFile(path); err == nil && string(current) == text {
 				continue
 			}
@@ -241,53 +342,6 @@ func cmdFmt(args []string, stdout, stderr io.Writer, stdin io.Reader) int {
 	return 0
 }
 
-func cmdGet(args []string, stdout, stderr io.Writer, stdin io.Reader) int {
-	fs := flag.NewFlagSet("get", flag.ContinueOnError)
-	fs.SetOutput(io.Discard)
-	raw := fs.Bool("r", false, "print strings unquoted")
-	fs.BoolVar(raw, "raw", false, "print strings unquoted")
-	help := fs.Bool("h", false, "show help")
-	fs.BoolVar(help, "help", false, "show help")
-
-	if err := fs.Parse(args); err != nil {
-		fmt.Fprintf(stderr, "%s\njpcli get: error: %v\n", firstLine(getUsage), err)
-		return 2
-	}
-	if *help {
-		fmt.Fprintln(stdout, getUsage)
-		return 0
-	}
-	positional := fs.Args()
-	if len(positional) < 2 {
-		fmt.Fprintf(stderr, "%s\njpcli get: error: the following arguments are required: file, path\n", firstLine(getUsage))
-		return 2
-	}
-	if len(positional) > 2 {
-		fmt.Fprintf(stderr, "%s\njpcli get: error: unrecognized arguments: %s\n", firstLine(getUsage), strings.Join(positional[2:], " "))
-		return 2
-	}
-	file, path := positional[0], positional[1]
-
-	data, err := readInput(file, stdin)
-	if err != nil {
-		fmt.Fprintln(stderr, err)
-		return 1
-	}
-	cfg := jpcl.NewJPConfig(data, jpcl.ConfigOptions{})
-	sentinel := &struct{}{}
-	value := cfg.GetPath(path, sentinel)
-	if value == any(sentinel) {
-		fmt.Fprintf(stderr, "no such path: %s\n", path)
-		return 1
-	}
-	if s, ok := value.(string); ok && *raw {
-		fmt.Fprintln(stdout, s)
-	} else {
-		fmt.Fprintln(stdout, toJSON(value, 2, 0))
-	}
-	return 0
-}
-
 func cmdToJSON(args []string, stdout, stderr io.Writer, stdin io.Reader) int {
 	fs := flag.NewFlagSet("to-json", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
@@ -297,7 +351,7 @@ func cmdToJSON(args []string, stdout, stderr io.Writer, stdin io.Reader) int {
 	help := fs.Bool("h", false, "show help")
 	fs.BoolVar(help, "help", false, "show help")
 
-	if err := fs.Parse(args); err != nil {
+	if err := parseFlags(fs, args); err != nil {
 		fmt.Fprintf(stderr, "%s\njpcli to-json: error: %v\n", firstLine(toJSONUsage), err)
 		return 2
 	}
@@ -321,7 +375,7 @@ func cmdToJSON(args []string, stdout, stderr io.Writer, stdin io.Reader) int {
 		return 2
 	}
 	text := toJSON(data, *indent, 0) + "\n"
-	return writeOutput(*output, text, stdout, stderr)
+	return writeOutput(positional[0], *output, text, stdout, stderr)
 }
 
 func cmdFromJSON(args []string, stdout, stderr io.Writer, stdin io.Reader) int {
@@ -335,7 +389,7 @@ func cmdFromJSON(args []string, stdout, stderr io.Writer, stdin io.Reader) int {
 	help := fs.Bool("h", false, "show help")
 	fs.BoolVar(help, "help", false, "show help")
 
-	if err := fs.Parse(args); err != nil {
+	if err := parseFlags(fs, args); err != nil {
 		fmt.Fprintf(stderr, "%s\njpcli from-json: error: %v\n", firstLine(fromJSONUsage), err)
 		return 2
 	}
@@ -376,7 +430,7 @@ func cmdFromJSON(args []string, stdout, stderr io.Writer, stdin io.Reader) int {
 		fmt.Fprintln(stderr, err)
 		return 1
 	}
-	return writeOutput(*output, text, stdout, stderr)
+	return writeOutput(positional[0], *output, text, stdout, stderr)
 }
 
 // JSON, order-preserving in both directions
@@ -393,6 +447,8 @@ func toJSON(value any, indent, level int) string {
 	case string:
 		b, _ := json.Marshal(v)
 		return string(b)
+	case *big.Int:
+		return v.String()
 	case int64:
 		return strconv.FormatInt(v, 10)
 	case float64:
@@ -404,7 +460,7 @@ func toJSON(value any, indent, level int) string {
 		case math.IsInf(v, -1):
 			return "-Infinity"
 		default:
-			return strconv.FormatFloat(v, 'g', -1, 64)
+			return number.Float(v)
 		}
 	case *jpcl.Object:
 		return jsonObject(v, indent, level)
@@ -445,6 +501,9 @@ func jsonArray(values []any, indent, level int) string {
 }
 
 func parseJSONOrdered(data []byte) (any, error) {
+	if !utf8.Valid(data) {
+		return nil, fmt.Errorf("invalid UTF-8")
+	}
 	if !json.Valid(data) {
 		return nil, fmt.Errorf("invalid JSON value")
 	}
@@ -477,6 +536,9 @@ func decodeJSONValue(dec *json.Decoder, tok json.Token) (any, error) {
 				if err != nil {
 					return nil, err
 				}
+				if _, exists := obj.Get(key); exists {
+					return nil, fmt.Errorf("duplicate JSON key %q", key)
+				}
 				obj.Set(key, val)
 			}
 			if _, err := dec.Token(); err != nil { // closing '}'
@@ -507,7 +569,14 @@ func decodeJSONValue(dec *json.Decoder, tok json.Token) (any, error) {
 			return i, nil
 		}
 		if !strings.ContainsAny(t.String(), ".Ee") {
-			return nil, fmt.Errorf("integer outside signed 64-bit range")
+			integer, ok := new(big.Int).SetString(t.String(), 10)
+			if !ok {
+				return nil, fmt.Errorf("invalid JSON integer")
+			}
+			if !number.Supported(integer) {
+				return nil, fmt.Errorf("integer outside signed 128-bit range")
+			}
+			return integer, nil
 		}
 		return t.Float64()
 	default:

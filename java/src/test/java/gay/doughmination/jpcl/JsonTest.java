@@ -26,6 +26,8 @@ class JsonTest {
 
     @Test
     void jsonInput() throws JPException {
+        BigInteger huge = BigInteger.TEN.pow(500).add(BigInteger.ONE);
+        assertEquals(Value.of(huge), Jpcl.fromJson(huge.toString()));
         Value value = Jpcl.fromJson(
             " {\"z\": 1, \"s\": {\"id\": 123456789012345678901234, \"f\": -1.5e3, \"u\": \"é😀\"}, \"a\": [true, null]} "
         );

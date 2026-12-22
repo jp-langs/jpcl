@@ -7,6 +7,7 @@ package jpcl_test
 import (
 	"errors"
 	"math"
+	"math/big"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -984,5 +985,18 @@ func TestConfigSaveWithoutPath(t *testing.T) {
 	_, err := cfg.Save("")
 	if err == nil || !strings.Contains(err.Error(), "no path") {
 		t.Fatalf("err -> %v", err)
+	}
+}
+
+func TestLargeIntegers(t *testing.T) {
+	cfg, err := jpcl.LoadsJPConfig("id: -0x8000_0000_0000_0001", "", jpcl.ConfigOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	copied, _ := cfg.ToDict().Get("id")
+	copied.(*big.Int).SetInt64(0)
+	text, err := cfg.Dumps()
+	if err != nil || text != "id: -9223372036854775809\n" {
+		t.Fatal(text, err)
 	}
 }

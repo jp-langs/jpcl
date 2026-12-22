@@ -74,7 +74,7 @@ internal static class Numbers
         if (double.IsNegativeInfinity(value))
             return "-inf";
         if (Math.Truncate(value) == value && Math.Abs(value) < 1e16)
-            return ((long)value).ToString(CultureInfo.InvariantCulture);
+            return value.ToString("F1", CultureInfo.InvariantCulture);
 
         string shortest = value.ToString("R", CultureInfo.InvariantCulture).ToLowerInvariant();
         if (shortest.Contains('e') || Math.Abs(value) < 1e16)

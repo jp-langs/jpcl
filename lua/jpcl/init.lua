@@ -2,12 +2,14 @@
 -- Copyright (c) 2026 Clove Twilight
 -- SPDX-License-Identifier: MIT
 
+local integer = require("jpcl.integer")
 local Lexer = require("jpcl.lexer")
 local writer = require("jpcl.writer")
 
 local jpcl = {
     version = "2.4.0",
     null = writer.null,
+    is_bigint = integer.is_bigint,
     array = writer.array,
     object = writer.object,
 }
@@ -32,18 +34,7 @@ local function bare_value(text)
             or not clean:match(valid) then
             return text
         end
-        local value, limit = 0, sign == "-" and math.mininteger or -math.maxinteger
-        for char in clean:gmatch(".") do
-            local digit = tonumber(char, base)
-            if math.type(value) == "integer" then
-                local threshold = (limit + digit) // base
-                if value < threshold or (value == threshold and (limit + digit) % base ~= 0) then
-                    value = value + 0.0
-                end
-            end
-            value = value * base - digit
-        end
-        return sign == "-" and value or -value
+        return integer.parse(sign, clean, base)
     end
 
     if text:find("[^0-9eE+._-]") then return text end
@@ -53,6 +44,8 @@ local function bare_value(text)
         clean, count = clean:gsub("(%d)_(%d)", "%1%2")
         if count == 0 then break end
     end
+    local prefix, magnitude = clean:match("^([+-]?)(%d+)$")
+    if magnitude then return integer.parse(prefix, magnitude, 10) end
     return tonumber(clean) or text
 end
 

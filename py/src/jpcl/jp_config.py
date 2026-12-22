@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import copy
 import os
+import stat
 import tempfile
 from collections.abc import Callable, Iterator, Mapping, MutableMapping
 from pathlib import Path
@@ -194,6 +195,12 @@ def load_dir(
 def _atomic_write(path: Path, text: str) -> None:
     """Write *text* to *path* via a same-directory temp file and ``os.replace``."""
     path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        mode = path.lstat().st_mode
+    except FileNotFoundError:
+        mode = None
+    if mode is not None and not stat.S_ISREG(mode):
+        raise OSError(f"cannot replace non-regular file: {path}")
     handle, temp_name = tempfile.mkstemp(
         dir=path.parent, prefix=f".{path.name}.", suffix=".tmp"
     )
@@ -201,6 +208,8 @@ def _atomic_write(path: Path, text: str) -> None:
         with os.fdopen(handle, "w", encoding=ENCODING, newline="\n") as stream:
             stream.write(text)
             stream.flush()
+            if mode is not None and hasattr(os, "fchmod"):
+                os.fchmod(stream.fileno(), mode & 0o777)
             os.fsync(stream.fileno())
         os.replace(temp_name, path)
     except BaseException:

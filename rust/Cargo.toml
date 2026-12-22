@@ -47,7 +47,7 @@ test = false
 
 [dependencies]
 crossterm = "0.29"
-serde_json = { version = "1", features = ["preserve_order"] }
-serde_yaml_ng = "0.10"
+serde_json = { version = "1", features = ["preserve_order", "raw_value"] }
 toml = { version = "0.8", features = ["preserve_order"] }
 rust-ini = "0.21"
+yaml-rust2 = { version = "0.10", default-features = false }

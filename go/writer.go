@@ -7,12 +7,14 @@ package jpcl
 import (
 	"fmt"
 	"math"
+	"math/big"
 	"reflect"
 	"regexp"
 	"sort"
-	"strconv"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/jpcl-lang/jpcl/go/v2/internal/number"
 )
 
 var bareKeyPattern = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_\-]*$`)
@@ -167,7 +169,7 @@ func (w *writerState) formatFloat(v float64) string {
 	if math.IsInf(v, -1) {
 		return "-inf"
 	}
-	return strconv.FormatFloat(v, 'g', -1, 64)
+	return number.Float(v)
 }
 
 func (w *writerState) render(value any, level, column int) (string, error) {
@@ -183,6 +185,13 @@ func (w *writerState) render(value any, level, column int) (string, error) {
 		return w.formatString(v), nil
 	case int, int8, int16, int32, int64, uint, uint8, uint16, uint32, uint64:
 		return fmt.Sprintf("%d", v), nil
+	case *big.Int:
+		if v == nil {
+			return "", newEncodeError("nil big integer")
+		}
+		return v.String(), nil
+	case big.Int:
+		return v.String(), nil
 	case float32:
 		return w.formatFloat(float64(v)), nil
 	case float64:

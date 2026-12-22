@@ -214,13 +214,10 @@ fn format_number(value: f64) -> String {
     format_finite(value)
 }
 
-/// Render a finite float exactly as jpcl-py and jpcl-lang do, so all writers emit
-/// the same bytes: a whole number below 1e16 as an integer, anything else as the
-/// shortest round-tripping digits, in scientific notation when the exponent is
-/// below -4 or at least 16 (`1e-05`, `1e+16`).
+/// Retain a decimal point on whole floats, including negative zero.
 pub fn format_finite(value: f64) -> String {
     if value == value.trunc() && value.abs() < 1e16 {
-        return (value as i64).to_string();
+        return format!("{value:.1}");
     }
 
     // `{:e}` gives the shortest unique digits, as `d.ddde±x`
@@ -261,8 +258,8 @@ mod tests {
     #[test]
     fn float_formatting_matches_the_other_writers() {
         let cases = [
-            ("3", 3.0),
-            ("0", -0.0),
+            ("3.0", 3.0),
+            ("-0.0", -0.0),
             ("0.1", 0.1),
             ("123.456", 123.456),
             ("1e-05", 1e-5),
@@ -303,7 +300,7 @@ mod tests {
             "a: [null, 1.0, nan, -inf]\n[s]\nk:\n",
             &StringifyOptions::default(),
         );
-        assert_eq!(text, "a: [null, 1, nan, -inf]\n\n[s]\nk:\n");
+        assert_eq!(text, "a: [null, 1.0, nan, -inf]\n\n[s]\nk:\n");
         assert_eq!(round_trip("", &StringifyOptions::default()), "");
     }
 

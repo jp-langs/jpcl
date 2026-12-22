@@ -7,6 +7,7 @@ package jpcl
 import (
 	"fmt"
 	"math"
+	"math/big"
 	"strconv"
 	"strings"
 )
@@ -54,20 +55,36 @@ func parseNumber(text string) (any, bool) {
 		sign = body[:1]
 		body = body[1:]
 	}
-	body = strings.ReplaceAll(body, "_", "")
 	if body == "" {
 		return nil, false
 	}
 	lower := strings.ToLower(body)
+	base := 10
 	if strings.HasPrefix(lower, "0x") || strings.HasPrefix(lower, "0o") || strings.HasPrefix(lower, "0b") {
-		n, err := strconv.ParseInt(sign+body, 0, 64)
-		if err != nil {
-			return nil, false
+		// Base zero validates radix separators, including 0x_ff.
+		base = 0
+	} else if strings.Contains(body, "_") {
+		// Decimal parsing in base ten needs the separators removed first.
+		for index, char := range body {
+			if char != '_' {
+				continue
+			}
+			if index == 0 || index+1 == len(body) ||
+				body[index-1] < '0' || body[index-1] > '9' ||
+				body[index+1] < '0' || body[index+1] > '9' {
+				return nil, false
+			}
 		}
+		body = strings.ReplaceAll(body, "_", "")
+	}
+	if n, err := strconv.ParseInt(sign+body, base, 64); err == nil {
 		return n, true
 	}
-	if n, err := strconv.ParseInt(sign+body, 10, 64); err == nil {
+	if n, valid := new(big.Int).SetString(sign+body, base); valid {
 		return n, true
+	}
+	if base == 0 {
+		return nil, false
 	}
 	if f, err := strconv.ParseFloat(sign+body, 64); err == nil {
 		return f, true

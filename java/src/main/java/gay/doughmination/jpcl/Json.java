@@ -353,10 +353,7 @@ final class Json {
             }
             String literal = text.substring(start, pos);
             if (isInteger) {
-                BigInteger integer = new BigInteger(literal);
-                if (Value.Int.fits(integer)) {
-                    return new Value.Int(integer);
-                }
+                return new Value.Int(new BigInteger(literal));
             }
             return new Value.Float(Double.parseDouble(literal));
         }

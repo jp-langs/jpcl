@@ -8,10 +8,12 @@ on:
   push:
     branches: [main, master]
     paths:
+      - "conformance/**"
       - "go/**"
       - ".github/workflows/ci-go.yml"
   pull_request:
     paths:
+      - "conformance/**"
       - "go/**"
       - ".github/workflows/ci-go.yml"
   workflow_dispatch:
@@ -68,3 +70,13 @@ jobs:
       - name: Validate the bundled .jp file
         shell: bash
         run: go run ./cmd/jpcl check data/*.jp
+
+      - name: Shared conformance
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          go build -o "$RUNNER_TEMP/jpcli" ./cmd/jpcli
+          python3 -m venv "$RUNNER_TEMP/oracle"
+          source "$RUNNER_TEMP/oracle/bin/activate"
+          python -m pip install PyYAML==6.0.3
+          python ../conformance/run.py go "$RUNNER_TEMP/jpcli"

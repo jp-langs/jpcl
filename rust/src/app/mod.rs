@@ -14,6 +14,7 @@ use jpcl::{Object, ParseOptions, StringifyOptions, Value};
 
 mod formats;
 mod tui;
+mod yaml;
 
 const PROGRAM: &str = env!("CARGO_BIN_NAME");
 
@@ -22,14 +23,18 @@ fn usage(text: &str) -> String {
 }
 
 const MAIN_USAGE: &str =
-    "usage: jpcl [-h] [--version] {check,fmt,get,set,to-FORMAT,from-FORMAT} ...
+    "usage: jpcl [-h] [--version] {check,validate,fmt,get,has,keys,type,set,to-FORMAT,from-FORMAT} ...
 
 Work with .jp configuration files.
 
 commands:
-  check       validate .jp files
+  check       validate .jp files (alias: validate, -q or --json)
   fmt         reformat .jp files (alias: format)
   get         print one value by dotted path
+  keys        list object keys (--json, -r/--recursive)
+  type        print the canonical JPCL type
+  --pointer   use /key/subkey with ~0 and ~1 in path commands
+  has         silently test a dotted path (0 present, 1 missing)
   to-json     convert .jp to JSON
   from-json   convert JSON to .jp
   set         set a dotted path to a JSON value (--raw for strings, -w to save)
@@ -94,14 +99,14 @@ fn commands() -> Vec<Command> {
         Command {
             name: "set",
             usage: "usage: jpcl set [-w] [-r] file path value\n\n  -r, --raw       treat value as literal text instead of JSON\n  -w, --write     rewrite file in place (removes comments)".into(),
-            options: vec![flag("write", Some('w')), flag("raw", Some('r'))],
+            options: vec![flag("pointer", None), flag("write", Some('w')), flag("raw", Some('r'))],
             positionals: &["file", "path", "value"],
             run: run_set,
         },
         Command {
             name: "check",
-            usage: "usage: jpcl check [-q] files...\n\n  -q, --quiet     only report errors".into(),
-            options: vec![flag("quiet", Some('q'))],
+            usage: "usage: jpcl check [-q | --json] files...\n\n  -q, --quiet     only report errors\n  --json          one JSON result per file".into(),
+            options: vec![flag("quiet", Some('q')), flag("json", None)],
             positionals: &["files..."],
             run: run_check,
         },
@@ -117,9 +122,30 @@ fn commands() -> Vec<Command> {
         Command {
             name: "get",
             usage: "usage: jpcl get [-r] file path\n\n  path            e.g. SERVER_ID.config.disabled_users\n  -r, --raw       print strings unquoted".into(),
-            options: vec![flag("raw", Some('r'))],
+            options: vec![flag("pointer", None), flag("raw", Some('r'))],
             positionals: &["file", "path"],
             run: run_get,
+        },
+        Command {
+            name: "has",
+            usage: "usage: jpcl has file path".into(),
+            options: vec![flag("pointer", None), ],
+            positionals: &["file", "path"],
+            run: run_has,
+        },
+        Command {
+            name: "keys",
+            usage: "usage: jpcl keys [--pointer] [--json] [-r|--recursive] file [path]".into(),
+            options: vec![flag("pointer", None), flag("json", None), flag("recursive", Some('r'))],
+            positionals: &["file", "path"],
+            run: run_keys,
+        },
+        Command {
+            name: "type",
+            usage: "usage: jpcl type [--pointer] file path".into(),
+            options: vec![flag("pointer", None)],
+            positionals: &["file", "path"],
+            run: run_type,
         },
         Command {
             name: "to-yaml",
@@ -266,10 +292,10 @@ impl Cli<'_> {
             _ => {}
         }
 
-        let name = if name == "format" {
-            "fmt"
-        } else {
-            name.as_str()
+        let name = match name.as_str() {
+            "format" => "fmt",
+            "validate" => "check",
+            other => other,
         };
         let all = commands();
         let Some(command) = all.iter().find(|command| command.name == name) else {
@@ -288,6 +314,15 @@ impl Cli<'_> {
             }
 
             check_positionals(command, &positionals)?;
+            if let Some(target) = flags.value("output") {
+                if target.is_empty() {
+                    return Err(CliError::Usage("empty output path".into()));
+                }
+                let input = &positionals[0];
+                if input != "-" && target != "-" && same_file(input, target) {
+                    return Err(CliError::Usage("output must differ from input".into()));
+                }
+            }
             (command.run)(self, &flags, &positionals)
         });
 
@@ -306,48 +341,49 @@ impl Cli<'_> {
         }
     }
 
-    /// Read a file, or stdin when `path` is `-`. None means it failed and was reported.
-    fn read_bytes(&mut self, path: &str) -> io::Result<Option<Vec<u8>>> {
-        if path == "-" {
-            return (self.stdin)().map(Some);
-        }
+    fn input(&mut self, path: &str) -> Result<Vec<u8>, String> {
+        let bytes = if path == "-" {
+            (self.stdin)()
+        } else {
+            fs::read(path)
+        };
+        bytes.map_err(|error| format!("{path}: cannot read file: {}", describe(&error)))
+    }
 
-        match fs::read(path) {
-            Ok(bytes) => Ok(Some(bytes)),
-            Err(error) => {
-                writeln!(
-                    self.stderr,
-                    "{path}: cannot read file: {}",
-                    describe(&error)
-                )?;
+    fn document(&mut self, path: &str) -> Result<Object, String> {
+        let bytes = self.input(path)?;
+        let filename = if path == "-" { "<stdin>" } else { path };
+        jpcl::parse_bytes(&bytes, &ParseOptions::default())
+            .map_err(|error| error.with_filename(filename).to_string())
+    }
+
+    fn report<T>(&mut self, result: Result<T, String>) -> io::Result<Option<T>> {
+        match result {
+            Ok(value) => Ok(Some(value)),
+            Err(message) => {
+                writeln!(self.stderr, "{message}")?;
                 Ok(None)
             }
         }
     }
 
-    /// Load and parse a `.jp` file. None means it failed and was reported.
-    fn read(&mut self, path: &str) -> io::Result<Option<Object>> {
-        let Some(bytes) = self.read_bytes(path)? else {
-            return Ok(None);
-        };
+    fn read_bytes(&mut self, path: &str) -> io::Result<Option<Vec<u8>>> {
+        let result = self.input(path);
+        self.report(result)
+    }
 
-        match jpcl::parse_bytes(&bytes, &ParseOptions::default()) {
-            Ok(root) => Ok(Some(root)),
-            Err(error) => {
-                let filename = if path == "-" { "<stdin>" } else { path };
-                writeln!(self.stderr, "{}", error.with_filename(filename))?;
-                Ok(None)
-            }
-        }
+    fn read(&mut self, path: &str) -> io::Result<Option<Object>> {
+        let result = self.document(path);
+        self.report(result)
     }
 
     fn output(&mut self, flags: &Flags, text: &str) -> io::Result<u8> {
-        let Some(path) = flags.value("output") else {
+        let Some(path) = flags.value("output").filter(|name| *name != "-") else {
             self.stdout.write_all(text.as_bytes())?;
             return Ok(0);
         };
 
-        if let Err(error) = fs::write(path, text) {
+        if let Err(error) = jpcl::write_atomic(Path::new(path), text.as_bytes()) {
             writeln!(
                 self.stderr,
                 "{path}: cannot write file: {}",
@@ -357,6 +393,24 @@ impl Cli<'_> {
         }
 
         Ok(0)
+    }
+}
+
+#[cfg(unix)]
+fn same_file(input: &str, target: &str) -> bool {
+    use std::os::unix::fs::MetadataExt;
+
+    match (fs::metadata(input), fs::metadata(target)) {
+        (Ok(left), Ok(right)) => left.dev() == right.dev() && left.ino() == right.ino(),
+        _ => input == target,
+    }
+}
+
+#[cfg(not(unix))]
+fn same_file(input: &str, target: &str) -> bool {
+    match (fs::canonicalize(input), fs::canonicalize(target)) {
+        (Ok(left), Ok(right)) => left == right,
+        _ => input == target,
     }
 }
 
@@ -393,7 +447,11 @@ fn parse_args(command: &Command, argv: &[String]) -> Result<(Flags, Vec<String>)
     let mut args = argv.iter();
 
     while let Some(arg) = args.next() {
-        if options_done || arg.len() < 2 || !arg.starts_with('-') {
+        let negative_value = command.name == "set"
+            && positionals.len() == 2
+            && arg.starts_with('-')
+            && arg.as_bytes().get(1).is_some_and(u8::is_ascii_digit);
+        if options_done || negative_value || arg.len() < 2 || !arg.starts_with('-') {
             positionals.push(arg.clone());
             continue;
         }
@@ -451,6 +509,9 @@ fn parse_args(command: &Command, argv: &[String]) -> Result<(Flags, Vec<String>)
 }
 
 fn check_positionals(command: &Command, given: &[String]) -> Result<(), CliError> {
+    if command.name == "keys" && given.len() == 1 {
+        return Ok(());
+    }
     let names = command.positionals;
     let variadic = names.last().is_some_and(|name| name.ends_with("..."));
 
@@ -478,20 +539,35 @@ fn check_positionals(command: &Command, given: &[String]) -> Result<(), CliError
 // Commands
 
 fn run_check(cli: &mut Cli, flags: &Flags, files: &[String]) -> Result<u8, CliError> {
+    if flags.has("quiet") && flags.has("json") {
+        return Err(CliError::Usage("--quiet conflicts with --json".into()));
+    }
     let mut failures = 0;
-
     for path in files {
-        if cli.read(path)?.is_none() {
-            failures += 1;
+        let result = cli.document(path);
+        failures += usize::from(result.is_err());
+        if flags.has("json") {
+            let mut record = serde_json::json!({
+                "file": path,
+                "valid": result.is_ok(),
+            });
+            if let Err(message) = result {
+                record["error"] = message.into();
+            }
+            writeln!(cli.stdout, "{record}")?;
+        } else if let Err(message) = result {
+            writeln!(cli.stderr, "{message}")?;
         } else if !flags.has("quiet") {
             writeln!(cli.stdout, "ok  {path}")?;
         }
     }
-
     Ok(u8::from(failures > 0))
 }
 
 fn run_fmt(cli: &mut Cli, flags: &Flags, files: &[String]) -> Result<u8, CliError> {
+    if flags.has("write") && files.iter().any(|path| path == "-") {
+        return Err(CliError::Usage("cannot rewrite stdin".into()));
+    }
     let format = flags.format()?;
     let mut failures = 0;
 
@@ -537,13 +613,10 @@ fn run_set(cli: &mut Cli, flags: &Flags, args: &[String]) -> Result<u8, CliError
     if flags.has("write") && file == "-" {
         return Err(CliError::Usage("cannot rewrite stdin".into()));
     }
+    let decoded = path_parts(&args[1], flags)?;
     let Some(mut root) = cli.read(file)? else {
         return Ok(1);
     };
-    let path = &args[1];
-    if path.split('.').any(str::is_empty) {
-        return Err(CliError::Usage("empty key in path".into()));
-    }
     let value = if flags.has("raw") {
         Value::String(args[2].clone())
     } else {
@@ -557,7 +630,7 @@ fn run_set(cli: &mut Cli, flags: &Flags, args: &[String]) -> Result<u8, CliError
     };
 
     let mut current = &mut root;
-    let mut parts = path.split('.').peekable();
+    let mut parts = decoded.iter().map(String::as_str).peekable();
     while let Some(key) = parts.next() {
         if parts.peek().is_none() {
             current.insert(key, value);
@@ -580,12 +653,126 @@ fn run_set(cli: &mut Cli, flags: &Flags, args: &[String]) -> Result<u8, CliError
     Ok(cli.output(flags, &text)?)
 }
 
+fn path_parts(path: &str, flags: &Flags) -> Result<Vec<String>, CliError> {
+    let pointer = flags.has("pointer");
+    let (text, delimiter) = if pointer {
+        (
+            path.strip_prefix('/')
+                .ok_or_else(|| CliError::Usage("expected /key".into()))?,
+            '/',
+        )
+    } else {
+        (path, '.')
+    };
+    text.split(delimiter)
+        .map(|part| {
+            if part.is_empty() {
+                return Err(CliError::Usage("empty key in path".into()));
+            }
+            if !pointer {
+                return Ok(part.to_owned());
+            }
+            if part
+                .split('~')
+                .skip(1)
+                .any(|suffix| !suffix.starts_with(['0', '1']))
+            {
+                return Err(CliError::Usage("invalid pointer escape".into()));
+            }
+            Ok(part.replace("~1", "/").replace("~0", "~"))
+        })
+        .collect()
+}
+
+fn lookup<'a>(root: &'a Object, parts: &[String]) -> Option<&'a Value> {
+    let mut value = root.get(parts.first()?)?;
+    for part in &parts[1..] {
+        value = value.as_object()?.get(part)?;
+    }
+    Some(value)
+}
+
+fn list_keys(object: &Object, prefix: &str, recursive: bool, result: &mut Vec<String>) {
+    let mut entries: Vec<_> = object.iter().collect();
+    entries.sort_by_key(|(key, _)| *key);
+    for (key, value) in entries {
+        if !recursive {
+            result.push(key.to_string());
+            continue;
+        }
+        let name = format!("{prefix}{}", key.replace('\\', "\\\\").replace('.', "\\."));
+        result.push(name.clone());
+        if let Value::Object(child) = value {
+            list_keys(child, &format!("{name}."), true, result);
+        }
+    }
+}
+
+fn run_keys(cli: &mut Cli, flags: &Flags, args: &[String]) -> Result<u8, CliError> {
+    let parts = args
+        .get(1)
+        .map(|path| path_parts(path, flags))
+        .transpose()?;
+    let Some(root) = cli.read(&args[0])? else {
+        return Ok(1);
+    };
+    let object = if let Some(parts) = parts {
+        let Some(Value::Object(object)) = lookup(&root, &parts) else {
+            writeln!(cli.stderr, "expected object at {}", args[1])?;
+            return Ok(1);
+        };
+        object
+    } else {
+        &root
+    };
+    let mut keys = Vec::new();
+    list_keys(object, "", flags.has("recursive"), &mut keys);
+    if flags.has("json") {
+        writeln!(
+            cli.stdout,
+            "{}",
+            serde_json::to_string(&keys).expect("string array")
+        )?;
+    } else {
+        for key in keys {
+            writeln!(
+                cli.stdout,
+                "{}",
+                key.replace('\n', "\\n").replace('\r', "\\r")
+            )?;
+        }
+    }
+    Ok(0)
+}
+
+fn run_type(cli: &mut Cli, flags: &Flags, args: &[String]) -> Result<u8, CliError> {
+    let parts = path_parts(&args[1], flags)?;
+    let Some(root) = cli.read(&args[0])? else {
+        return Ok(1);
+    };
+    let Some(value) = lookup(&root, &parts) else {
+        writeln!(cli.stderr, "no such path: {}", args[1])?;
+        return Ok(1);
+    };
+    writeln!(cli.stdout, "{}", type_name(value))?;
+    Ok(0)
+}
+
+fn run_has(cli: &mut Cli, flags: &Flags, args: &[String]) -> Result<u8, CliError> {
+    let parts = path_parts(&args[1], flags)?;
+    let Some(root) = cli.read(&args[0])? else {
+        return Ok(1);
+    };
+    Ok(u8::from(lookup(&root, &parts).is_none()))
+}
+
 fn run_get(cli: &mut Cli, flags: &Flags, positionals: &[String]) -> Result<u8, CliError> {
+    let path = &positionals[1];
+    let parts = path_parts(path, flags)?;
     let Some(root) = cli.read(&positionals[0])? else {
         return Ok(1);
     };
-    let path = &positionals[1];
-    let Some(value) = jpcl::get_path(&root, path) else {
+    let Some(value) = lookup(&root, &parts) else {
         writeln!(cli.stderr, "no such path: {path}")?;
         return Ok(1);
     };
@@ -637,10 +824,11 @@ fn type_name(value: &Value) -> &'static str {
     match value {
         Value::Null => "null",
         Value::Bool(_) => "boolean",
-        Value::Integer(_) | Value::Float(_) => "number",
+        Value::Integer(_) => "integer",
+        Value::Float(_) => "float",
         Value::String(_) => "string",
-        Value::Array(_) => "Array",
-        Value::Object(_) => "Object",
+        Value::Array(_) => "array",
+        Value::Object(_) => "object",
     }
 }
 

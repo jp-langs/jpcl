@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Clove Twilight
 // SPDX-License-Identifier: MIT
 
-//! The `jpcl` command: check, fmt, get, to-json and from-json.
+//! Native JPCL command line.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -40,14 +40,20 @@ fn readStdin(gpa: Allocator, io: Io) ![]u8 {
 }
 
 const main_usage =
-    \\usage: jpcl [-h] [--version] {check,fmt,get,to-json,from-json} ...
+    \\usage: jpcl [-h] [--version] {check,validate,fmt,get,has,type,keys,set,to-json,from-json,to-ini,from-ini} ...
     \\
     \\Work with .jp configuration files.
     \\
     \\commands:
-    \\  check       validate .jp files
+    \\  check       validate .jp files (alias: validate, --json for JSON Lines)
     \\  fmt         reformat .jp files (alias: format)
     \\  get         print one value by dotted path
+    \\  has         silent path test (0 present, 1 missing)
+    \\  type        print the value type
+    \\  keys        list object keys
+    \\  set         set a path to a JSON value
+    \\  to-ini      convert .jp to INI
+    \\  from-ini    convert INI to .jp
     \\  to-json     convert .jp to JSON
     \\  from-json   convert JSON to .jp
     \\
@@ -75,24 +81,27 @@ const format_options = [_]Option{
     .{ .long = "sort-keys" },
 };
 
+const Handler = *const fn (*Cli, *const Flags, []const []const u8) anyerror!u8;
+
 const Command = struct {
     name: []const u8,
     usage: []const u8,
     options: []const Option,
     /// Positional names; a trailing `...` marks one or more.
     positionals: []const []const u8,
-    run: *const fn (cli: *Cli, flags: *const Flags, positionals: []const []const u8) anyerror!u8,
+    run: Handler,
 };
 
 const commands = [_]Command{
     .{
         .name = "check",
         .usage =
-        \\usage: jpcl check [-q] files...
+        \\usage: jpcl check [-q | --json] files...
         \\
         \\  -q, --quiet     only report errors
+        \\  --json          emit one JSON result per file
         ,
-        .options = &.{.{ .long = "quiet", .short = 'q' }},
+        .options = &.{ .{ .long = "quiet", .short = 'q' }, .{ .long = "json" } },
         .positionals = &.{"files..."},
         .run = runCheck,
     },
@@ -109,12 +118,55 @@ const commands = [_]Command{
         .usage =
         \\usage: jpcl get [-r] file path
         \\
+        \\  --pointer       use an object pointer
         \\  path            e.g. SERVER_ID.config.disabled_users
         \\  -r, --raw       print strings unquoted
         ,
-        .options = &.{.{ .long = "raw", .short = 'r' }},
+        .options = &.{ .{ .long = "raw", .short = 'r' }, .{ .long = "pointer" } },
         .positionals = &.{ "file", "path" },
-        .run = runGet,
+        .run = inspect(.get),
+    },
+    .{
+        .name = "has",
+        .usage = "usage: jpcl has [--pointer] file path\nSilent path test (0 present, 1 missing).",
+        .options = &.{.{ .long = "pointer" }},
+        .positionals = &.{ "file", "path" },
+        .run = inspect(.has),
+    },
+    .{
+        .name = "type",
+        .usage = "usage: jpcl type [--pointer] file path",
+        .options = &.{.{ .long = "pointer" }},
+        .positionals = &.{ "file", "path" },
+        .run = inspect(.type),
+    },
+    .{
+        .name = "keys",
+        .usage = "usage: jpcl keys [--json] [-r|--recursive] [--pointer] file [path]",
+        .options = &.{ .{ .long = "pointer" }, .{ .long = "json" }, .{ .long = "recursive", .short = 'r' } },
+        .positionals = &.{ "file", "path" },
+        .run = inspect(.keys),
+    },
+    .{
+        .name = "set",
+        .usage = "usage: jpcl set [--pointer] [-w|--write] [-r|--raw] file path value",
+        .options = &.{ .{ .long = "pointer" }, .{ .long = "write", .short = 'w' }, .{ .long = "raw", .short = 'r' } },
+        .positionals = &.{ "file", "path", "value" },
+        .run = runSet,
+    },
+    .{
+        .name = "to-ini",
+        .usage = "usage: jpcl to-ini [-o|--output OUTPUT] file",
+        .options = &.{.{ .long = "output", .short = 'o', .takes_value = true }},
+        .positionals = &.{"file"},
+        .run = runToIni,
+    },
+    .{
+        .name = "from-ini",
+        .usage = "usage: jpcl from-ini [-o|--output OUTPUT] file",
+        .options = &.{.{ .long = "output", .short = 'o', .takes_value = true }},
+        .positionals = &.{"file"},
+        .run = runFromIni,
     },
     .{
         .name = "to-json",
@@ -199,7 +251,7 @@ const Cli = struct {
             try self.stderr.print("{s}\njpcl: error: a command is required\n", .{first_line});
             return 2;
         }
-        const name = if (std.mem.eql(u8, argv[0], "format")) "fmt" else argv[0];
+        const name = if (std.mem.eql(u8, argv[0], "format")) "fmt" else if (std.mem.eql(u8, argv[0], "validate")) "check" else argv[0];
         if (std.mem.eql(u8, name, "-h") or std.mem.eql(u8, name, "--help")) {
             try self.stdout.writeAll(main_usage);
             return 0;
@@ -213,7 +265,7 @@ const Cli = struct {
             if (std.mem.eql(u8, command.name, name)) break command;
         } else {
             try self.stderr.print(
-                "{s}\njpcl: error: invalid command '{s}' (choose from check, fmt, get, to-json, from-json)\n",
+                "{s}\njpcl: error: invalid command '{s}' (choose from check, validate, fmt, get, has, type, keys, set, to-json, from-json, to-ini, from-ini)\n",
                 .{ first_line, name },
             );
             return 2;
@@ -244,7 +296,10 @@ const Cli = struct {
 
     /// Read a file, or stdin when `path` is `-`. Null means it failed and was reported.
     fn readText(self: *Cli, path: []const u8) !?[]const u8 {
-        if (std.mem.eql(u8, path, "-")) return try self.stdin(self.gpa, self.io);
+        if (std.mem.eql(u8, path, "-")) return self.stdin(self.gpa, self.io) catch |err| {
+            try self.stderr.print("<stdin>: {s}\n", .{describeFileError(err)});
+            return null;
+        };
         return Io.Dir.cwd().readFileAlloc(self.io, path, self.gpa, .limited(jpcl.max_file_size)) catch |err| {
             try self.stderr.print("{s}: cannot read file: {s}\n", .{ path, describeFileError(err) });
             return null;
@@ -254,6 +309,10 @@ const Cli = struct {
     /// Load and parse a `.jp` file. Null means it failed and was reported.
     fn read(self: *Cli, path: []const u8) !?jpcl.Object {
         const text = try self.readText(path) orelse return null;
+        if (!std.unicode.utf8ValidateSlice(text)) {
+            try self.stderr.print("{s}: invalid UTF-8\n", .{path});
+            return null;
+        }
         var diagnostic: jpcl.Diagnostic = .{};
         return jpcl.parseLeaky(self.gpa, text, .{ .diagnostic = &diagnostic }) catch |err| switch (err) {
             error.SyntaxError => {
@@ -266,18 +325,44 @@ const Cli = struct {
         };
     }
 
-    fn output(self: *Cli, flags: *const Flags, text: []const u8) !u8 {
-        const path = flags.value("output") orelse {
+    fn output(self: *Cli, flags: *const Flags, input: []const u8, text: []const u8) !u8 {
+        const path = flags.value("output") orelse "-";
+        if (path.len == 0) return usageFail("empty output path", .{});
+        if (std.mem.eql(u8, path, "-")) {
             try self.stdout.writeAll(text);
             return 0;
-        };
-        Io.Dir.cwd().writeFile(self.io, .{ .sub_path = path, .data = text }) catch |err| {
+        }
+        if (!std.mem.eql(u8, input, "-") and sameFile(self.io, input, path)) {
+            try self.stderr.writeAll("output must differ from input\n");
+            return 2;
+        }
+        jpcl.writeAtomic(self.io, path, text) catch |err| {
             try self.stderr.print("{s}: cannot write file: {s}\n", .{ path, describeFileError(err) });
             return 1;
         };
         return 0;
     }
 };
+
+fn sameFile(io: Io, input: []const u8, output: []const u8) bool {
+    if (std.mem.eql(u8, input, output)) return true;
+    const source = Io.Dir.cwd().statFile(io, input, .{}) catch return false;
+    const target = Io.Dir.cwd().statFile(io, output, .{}) catch return false;
+    if (source.inode != target.inode) return false;
+    // Io.File.Stat omits the device. Equal inode numbers on two mounts may
+    // refer to distinct files. Fail closed if device identity is unavailable.
+    if (@import("builtin").os.tag == .linux) {
+        const linux = std.os.linux;
+        const a = std.posix.toPosixPath(input) catch return true;
+        const b = std.posix.toPosixPath(output) catch return true;
+        var first: linux.Statx = undefined;
+        var second: linux.Statx = undefined;
+        if (linux.statx(linux.AT.FDCWD, &a, 0, .{ .INO = true }, &first) != 0 or
+            linux.statx(linux.AT.FDCWD, &b, 0, .{ .INO = true }, &second) != 0) return true;
+        return first.dev_major == second.dev_major and first.dev_minor == second.dev_minor;
+    }
+    return true;
+}
 
 fn describeFileError(err: anyerror) []const u8 {
     return switch (err) {
@@ -310,7 +395,8 @@ fn parseArgs(
     var options_done = false;
     while (i < argv.len) : (i += 1) {
         const arg = argv[i];
-        if (options_done or arg.len < 2 or arg[0] != '-') {
+        const negative = std.mem.eql(u8, command.name, "set") and positionals.items.len == 2 and arg.len > 1 and arg[0] == '-' and std.ascii.isDigit(arg[1]);
+        if (negative or options_done or arg.len < 2 or arg[0] != '-') {
             try positionals.append(gpa, arg);
             continue;
         }
@@ -347,6 +433,7 @@ fn parseArgs(
 fn checkPositionals(command: *const Command, given: []const []const u8) UsageError!void {
     const names = command.positionals;
     const variadic = std.mem.endsWith(u8, names[names.len - 1], "...");
+    if (std.mem.eql(u8, command.name, "keys") and given.len == 1) return;
     if (given.len < names.len) {
         var missing: [256]u8 = undefined;
         var writer: Io.Writer = .fixed(&missing);
@@ -370,9 +457,23 @@ fn checkPositionals(command: *const Command, given: []const []const u8) UsageErr
 // Commands
 
 fn runCheck(cli: *Cli, flags: *const Flags, files: []const []const u8) !u8 {
+    if (flags.has("quiet") and flags.has("json")) return usageFail("--quiet and --json cannot be combined", .{});
     var failures: usize = 0;
     for (files) |path| {
-        if (try cli.read(path) == null) {
+        if (flags.has("json")) {
+            var reader = cli.*;
+            var errors: Io.Writer.Allocating = .init(cli.gpa);
+            defer errors.deinit();
+            reader.stderr = &errors.writer;
+            const valid = try reader.read(path) != null;
+            if (!valid) failures += 1;
+            try std.json.Stringify.value(.{
+                .file = path,
+                .valid = valid,
+                .@"error" = if (valid) @as(?[]const u8, null) else std.mem.trimEnd(u8, errors.written(), "\n"),
+            }, .{ .emit_null_optional_fields = false }, cli.stdout);
+            try cli.stdout.writeByte('\n');
+        } else if (try cli.read(path) == null) {
             failures += 1;
         } else if (!flags.has("quiet")) {
             try cli.stdout.print("ok  {s}\n", .{path});
@@ -382,6 +483,11 @@ fn runCheck(cli: *Cli, flags: *const Flags, files: []const []const u8) !u8 {
 }
 
 fn runFmt(cli: *Cli, flags: *const Flags, files: []const []const u8) !u8 {
+    if (flags.has("write")) {
+        for (files) |file| {
+            if (std.mem.eql(u8, file, "-")) return usageFail("--write requires a file", .{});
+        }
+    }
     const format = try flags.format();
     var failures: usize = 0;
     for (files) |path| {
@@ -398,7 +504,18 @@ fn runFmt(cli: *Cli, flags: *const Flags, files: []const []const u8) !u8 {
             failures += 1;
             continue;
         };
-        if (std.mem.eql(u8, current, text)) continue;
+        if (std.mem.eql(u8, current, text)) {
+            const stat = Io.Dir.cwd().statFile(cli.io, path, .{ .follow_symlinks = false }) catch |err| {
+                try cli.stderr.print("cannot stat file: {s}\n", .{@errorName(err)});
+                failures += 1;
+                continue;
+            };
+            if (stat.kind != .file) {
+                try cli.stderr.writeAll("refusing to replace nonregular file\n");
+                failures += 1;
+            }
+            continue;
+        }
         jpcl.writeAtomic(cli.io, path, text) catch |err| {
             try cli.stderr.print("{s}: cannot write file: {s}\n", .{ path, describeFileError(err) });
             failures += 1;
@@ -409,31 +526,184 @@ fn runFmt(cli: *Cli, flags: *const Flags, files: []const []const u8) !u8 {
     return if (failures > 0) 1 else 0;
 }
 
-fn runGet(cli: *Cli, flags: *const Flags, positionals: []const []const u8) !u8 {
-    const data = try cli.read(positionals[0]) orelse return 1;
-    const path = positionals[1];
-    const value = jpcl.getPath(data, path) orelse {
-        try cli.stderr.print("no such path: {s}\n", .{path});
+fn pathParts(cli: *Cli, flags: *const Flags, path: []const u8) ![]const []const u8 {
+    const pointer = flags.has("pointer");
+    if (pointer and !std.mem.startsWith(u8, path, "/")) return usageFail("pointer must begin with /", .{});
+    var segments = std.mem.splitScalar(u8, if (pointer) path[1..] else path, if (pointer) @as(u8, '/') else '.');
+    var parts: std.ArrayList([]const u8) = .empty;
+    while (segments.next()) |part| {
+        if (part.len == 0) return usageFail("expected a non-empty path segment", .{});
+        if (!pointer) {
+            try parts.append(cli.gpa, part);
+            continue;
+        }
+        var decoded: std.ArrayList(u8) = .empty;
+        var i: usize = 0;
+        while (i < part.len) : (i += 1) {
+            if (part[i] != '~') {
+                try decoded.append(cli.gpa, part[i]);
+                continue;
+            }
+            i += 1;
+            if (i >= part.len) return usageFail("invalid pointer escape", .{});
+            try decoded.append(cli.gpa, switch (part[i]) {
+                '0' => '~',
+                '1' => '/',
+                else => return usageFail("invalid pointer escape", .{}),
+            });
+        }
+        try parts.append(cli.gpa, decoded.items);
+    }
+    return parts.items;
+}
+
+fn lessKey(_: void, left: []const u8, right: []const u8) bool {
+    return std.mem.lessThan(u8, left, right);
+}
+
+fn collectKeys(gpa: Allocator, obj: jpcl.Object, recursive: bool, prefix: []const u8, out: *std.ArrayList([]const u8)) !void {
+    const keys = try gpa.dupe([]const u8, obj.keys());
+    std.mem.sort([]const u8, keys, {}, lessKey);
+    for (keys) |key| {
+        if (!recursive) {
+            try out.append(gpa, key);
+            continue;
+        }
+        var name: std.ArrayList(u8) = .empty;
+        try name.appendSlice(gpa, prefix);
+        for (key) |char| {
+            if (char == '.' or char == '\\') try name.append(gpa, '\\');
+            try name.append(gpa, char);
+        }
+        try out.append(gpa, name.items);
+        const child = obj.get(key).?;
+        if (child == .object) {
+            try name.append(gpa, '.');
+            try collectKeys(gpa, child.object, true, name.items, out);
+        }
+    }
+}
+
+const Operation = enum { get, has, type, keys };
+fn inspect(comptime op: Operation) Handler {
+    return struct {
+        fn run(cli: *Cli, flags: *const Flags, args: []const []const u8) anyerror!u8 {
+            const parts = if (args.len == 2) try pathParts(cli, flags, args[1]) else &.{};
+            var value: jpcl.Value = .{ .object = try cli.read(args[0]) orelse return 1 };
+            for (parts) |key| {
+                const found = if (value == .object) value.object.get(key) else null;
+                value = found orelse {
+                    if (op != .has) try cli.stderr.print("no such path: {s}\n", .{args[1]});
+                    return 1;
+                };
+            }
+            switch (op) {
+                .has => {},
+                .get => if (value == .string and flags.has("raw")) {
+                    try cli.stdout.print("{s}\n", .{value.string});
+                } else {
+                    try cli.stdout.print("{s}\n", .{try jpcl.toJson(cli.gpa, value, 2)});
+                },
+                .type => try cli.stdout.print("{s}\n", .{if (value == .bool) "boolean" else @tagName(value)}),
+                .keys => {
+                    if (value != .object) {
+                        try cli.stderr.writeAll("keys requires an object\n");
+                        return 1;
+                    }
+                    var names: std.ArrayList([]const u8) = .empty;
+                    try collectKeys(cli.gpa, value.object, flags.has("recursive"), "", &names);
+                    if (flags.has("json")) {
+                        try std.json.Stringify.value(names.items, .{}, cli.stdout);
+                        try cli.stdout.writeByte('\n');
+                    } else {
+                        for (names.items) |name| {
+                            for (name) |char| switch (char) {
+                                '\n' => try cli.stdout.writeAll("\\n"),
+                                '\r' => try cli.stdout.writeAll("\\r"),
+                                else => try cli.stdout.writeByte(char),
+                            };
+                            try cli.stdout.writeByte('\n');
+                        }
+                    }
+                },
+            }
+            return 0;
+        }
+    }.run;
+}
+
+fn runSet(cli: *Cli, flags: *const Flags, args: []const []const u8) !u8 {
+    if (flags.has("write") and std.mem.eql(u8, args[0], "-")) return usageFail("--write requires a file", .{});
+    const parts = try pathParts(cli, flags, args[1]);
+    if (parts.len > jpcl.max_depth + 1) return usageFail("path exceeds nesting limit", .{});
+    if (!std.unicode.utf8ValidateSlice(args[2])) {
+        try cli.stderr.writeAll("invalid UTF-8\n");
+        return 1;
+    }
+    var data = try cli.read(args[0]) orelse return 1;
+    const value: jpcl.Value = if (flags.has("raw")) .{ .string = args[2] } else blk: {
+        const parsed = std.json.parseFromSliceLeaky(std.json.Value, cli.gpa, args[2], .{}) catch |err| {
+            try cli.stderr.print("invalid JSON: {s}\n", .{@errorName(err)});
+            return 1;
+        };
+        break :blk fromJson(cli.gpa, parsed) catch |err| {
+            try cli.stderr.print("invalid value: {s}\n", .{@errorName(err)});
+            return 1;
+        };
+    };
+    var current = &data;
+    for (parts[0 .. parts.len - 1]) |part| {
+        const item = try current.getOrPut(cli.gpa, part);
+        if (!item.found_existing or item.value_ptr.* == .null) item.value_ptr.* = .{ .object = .empty };
+        if (item.value_ptr.* != .object) {
+            try cli.stderr.writeAll("cannot descend into a non-object\n");
+            return 1;
+        }
+        current = &item.value_ptr.object;
+    }
+    try current.put(cli.gpa, parts[parts.len - 1], value);
+    const text = try jpcl.stringify(cli.gpa, data, .{});
+    if (flags.has("write")) {
+        jpcl.writeAtomic(cli.io, args[0], text) catch |err| {
+            try cli.stderr.print("cannot write file: {s}\n", .{describeFileError(err)});
+            return 1;
+        };
+    } else try cli.stdout.writeAll(text);
+    return 0;
+}
+
+fn runToIni(cli: *Cli, flags: *const Flags, args: []const []const u8) !u8 {
+    const data = try cli.read(args[0]) orelse return 1;
+    const text = @import("ini.zig").encode(cli.gpa, data) catch |err| {
+        try cli.stderr.print("cannot export INI: {s}\n", .{@errorName(err)});
         return 1;
     };
-    if (value == .string and flags.has("raw")) {
-        try cli.stdout.print("{s}\n", .{value.string});
-    } else {
-        try cli.stdout.print("{s}\n", .{try jpcl.toJson(cli.gpa, value, 2)});
-    }
-    return 0;
+    return cli.output(flags, args[0], text);
+}
+
+fn runFromIni(cli: *Cli, flags: *const Flags, args: []const []const u8) !u8 {
+    const text = try cli.readText(args[0]) orelse return 1;
+    const data = @import("ini.zig").decode(cli.gpa, text, fromJson) catch |err| {
+        try cli.stderr.print("cannot import INI: {s}\n", .{@errorName(err)});
+        return 1;
+    };
+    return cli.output(flags, args[0], try jpcl.stringify(cli.gpa, data, .{}));
 }
 
 fn runToJson(cli: *Cli, flags: *const Flags, positionals: []const []const u8) !u8 {
     const indent = try flags.integer("indent", 2);
     const data = try cli.read(positionals[0]) orelse return 1;
     const json = try jpcl.toJson(cli.gpa, .{ .object = data }, indent);
-    return cli.output(flags, try std.mem.concat(cli.gpa, u8, &.{ json, "\n" }));
+    return cli.output(flags, positionals[0], try std.mem.concat(cli.gpa, u8, &.{ json, "\n" }));
 }
 
 fn runFromJson(cli: *Cli, flags: *const Flags, positionals: []const []const u8) !u8 {
     const format = try flags.format();
     const raw = try cli.readText(positionals[0]) orelse return 1;
+    if (!std.unicode.utf8ValidateSlice(raw)) {
+        try cli.stderr.writeAll("invalid UTF-8\n");
+        return 1;
+    }
     const parsed = std.json.parseFromSliceLeaky(std.json.Value, cli.gpa, raw, .{}) catch |err| {
         try cli.stderr.print("invalid JSON: {s}\n", .{@errorName(err)});
         return 1;
@@ -442,8 +712,14 @@ fn runFromJson(cli: *Cli, flags: *const Flags, positionals: []const []const u8) 
         try cli.stderr.print("the top level of a .jp document must be an object, got '{s}'\n", .{jsonTypeName(parsed)});
         return 1;
     }
-    const value = try fromJson(cli.gpa, parsed);
-    return cli.output(flags, try jpcl.stringify(cli.gpa, value.object, format));
+    const value = fromJson(cli.gpa, parsed) catch |err| switch (err) {
+        error.Overflow => {
+            try cli.stderr.writeAll("JSON number outside supported range\n");
+            return 1;
+        },
+        error.OutOfMemory => return err,
+    };
+    return cli.output(flags, positionals[0], try jpcl.stringify(cli.gpa, value.object, format));
 }
 
 fn jsonTypeName(value: std.json.Value) []const u8 {
@@ -458,20 +734,22 @@ fn jsonTypeName(value: std.json.Value) []const u8 {
 }
 
 /// Convert parsed JSON to a `.jp` value, keeping big integers exact.
-fn fromJson(gpa: Allocator, value: std.json.Value) Allocator.Error!jpcl.Value {
+fn fromJson(gpa: Allocator, value: std.json.Value) (Allocator.Error || error{Overflow})!jpcl.Value {
+    return fromJsonDepth(gpa, value, 0);
+}
+
+fn fromJsonDepth(gpa: Allocator, value: std.json.Value, depth: usize) (Allocator.Error || error{Overflow})!jpcl.Value {
+    if (depth > jpcl.max_depth + 1) return error.Overflow;
     return switch (value) {
         .null => .null,
         .bool => |flag| .{ .bool = flag },
         .integer => |integer| .{ .integer = integer },
         .float => |float| .{ .float = float },
-        .number_string => |text| if (std.fmt.parseInt(i128, text, 10)) |integer|
-            .{ .integer = integer }
-        else |_|
-            .{ .float = std.fmt.parseFloat(f64, text) catch std.math.nan(f64) },
+        .number_string => |text| .{ .integer = std.fmt.parseInt(i128, text, 10) catch return error.Overflow },
         .string => |text| .{ .string = text },
         .array => |array| blk: {
             var items: jpcl.Array = try .initCapacity(gpa, array.items.len);
-            for (array.items) |item| items.appendAssumeCapacity(try fromJson(gpa, item));
+            for (array.items) |item| items.appendAssumeCapacity(try fromJsonDepth(gpa, item, depth + 1));
             break :blk .{ .array = items };
         },
         .object => |object| blk: {
@@ -479,7 +757,7 @@ fn fromJson(gpa: Allocator, value: std.json.Value) Allocator.Error!jpcl.Value {
             try result.ensureTotalCapacity(gpa, object.count());
             var entries = object.iterator();
             while (entries.next()) |entry| {
-                result.putAssumeCapacity(entry.key_ptr.*, try fromJson(gpa, entry.value_ptr.*));
+                result.putAssumeCapacity(entry.key_ptr.*, try fromJsonDepth(gpa, entry.value_ptr.*, depth + 1));
             }
             break :blk .{ .object = result };
         },
@@ -585,4 +863,51 @@ test "usage errors exit with 2" {
         "usage: jpcl get [-r] file path\njpcl get: error: the following arguments are required: file, path\n",
         missing.stderr.written(),
     );
+}
+
+test "has is silent and distinguishes null and false from missing" {
+    for ([_][]const u8{ "app.empty", "app.flag", "app.absent" }, 0..) |path, index| {
+        var result = try runForTest(&.{ "has", "-", path }, "[app]\nempty:\nflag: false\n");
+        defer result.deinit();
+        try testing.expectEqual(@as(u8, @intFromBool(index == 2)), result.code);
+        try testing.expectEqualStrings("", result.stdout.written());
+        try testing.expectEqualStrings("", result.stderr.written());
+    }
+}
+
+test "validate json reports bad UTF-8 as JSON" {
+    var result = try runForTest(&.{ "validate", "--json", "-" }, "a: \xff");
+    defer result.deinit();
+    try testing.expectEqual(@as(u8, 1), result.code);
+    try testing.expectEqualStrings("", result.stderr.written());
+    try testing.expect(std.mem.indexOf(u8, result.stdout.written(), "\"valid\":false") != null);
+}
+
+test "pointer set, recursive keys and INI keep exact values" {
+    var result = try runForTest(&.{ "set", "--pointer", "-", "/a.b/a~1~0", "-9223372036854775809" }, "b: [1]\n");
+    defer result.deinit();
+    try testing.expectEqual(@as(u8, 0), result.code);
+
+    var keys = try runForTest(&.{ "keys", "-r", "-" }, result.stdout.written());
+    defer keys.deinit();
+    try testing.expectEqualStrings("a\\.b\na\\.b.a/~\nb\n", keys.stdout.written());
+
+    var ini = try runForTest(&.{ "to-ini", "-" }, result.stdout.written());
+    defer ini.deinit();
+    var back = try runForTest(&.{ "from-ini", "-" }, ini.stdout.written());
+    defer back.deinit();
+    try testing.expectEqualStrings(result.stdout.written(), back.stdout.written());
+}
+
+test "reject INI overflow and duplicate names" {
+    for ([_][]const u8{
+        "x=1\nx=1",
+        "x=null\n[x]\ny=1",
+        "x=170141183460469231731687303715884105728",
+    }) |text| {
+        var result = try runForTest(&.{ "from-ini", "-" }, text);
+        defer result.deinit();
+        try testing.expectEqual(@as(u8, 1), result.code);
+        try testing.expectEqualStrings("", result.stdout.written());
+    }
 }

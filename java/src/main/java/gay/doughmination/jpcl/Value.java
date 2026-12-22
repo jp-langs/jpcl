@@ -34,13 +34,10 @@ public sealed interface Value
         }
     }
 
-    /** An integer that fits in 128 signed bits, as in the Zig and Rust ports. */
+    /** An arbitrary-precision integer. */
     record Int(BigInteger value) implements Value {
         public Int {
             Objects.requireNonNull(value, "value");
-            if (!fits(value)) {
-                throw new IllegalArgumentException("integer does not fit in 128 signed bits: " + value);
-            }
         }
 
         public static Int of(long value) {

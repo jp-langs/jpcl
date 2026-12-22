@@ -2,10 +2,15 @@
 // Copyright (c) 2026 Clove Twilight
 // SPDX-License-Identifier: MIT
 
+using System.Globalization;
+using System.Numerics;
 using System.Text;
 using System.Text.Json;
 using Tomlyn;
 using Tomlyn.Model;
+using Tomlyn.Syntax;
+using YamlDotNet.Core;
+using YamlDotNet.Core.Events;
 using YamlDotNet.Serialization;
 using Document = System.Collections.Generic.Dictionary<string, object?>;
 
@@ -21,10 +26,11 @@ internal static class Formats
             {
                 "from-ini" => Jpcl.Stringify(ParseIni(text)),
                 "from-yaml" => Jpcl.Stringify(ParseYaml(text)),
-                "from-toml" => Jpcl.Stringify(JsonConversion.Parse(JsonSerializer.Serialize(Toml.ToModel(text)))),
+                "from-toml" => Jpcl.Stringify(ParseToml(text)),
                 "to-ini" => WriteIni(Jpcl.Parse(text)),
                 "to-yaml" => new SerializerBuilder()
-                    .WithQuotingNecessaryStrings()
+                    .WithTypeConverter(new YamlScalarWriter())
+                    .WithMaximumRecursion(Parser.MaxDepth + 2)
                     .Build().Serialize(Jpcl.Parse(text)),
                 "to-toml" => Toml.FromModel(ToToml(Jpcl.Parse(text))),
                 _ => throw new ArgumentException("unknown conversion"),
@@ -36,13 +42,100 @@ internal static class Formats
         }
     }
 
+    private static Document ParseToml(string text)
+    {
+        var syntax = Toml.Parse(text);
+        if (syntax.HasErrors)
+            throw new FormatException(syntax.Diagnostics.ToString());
+
+        // Tomlyn accepts some unsigned radix literals as negative signed values.
+        foreach (var number in syntax.Descendants().OfType<IntegerValueSyntax>())
+        {
+            if (Numbers.Interpret(number.Token!.Text!) is not long exact || exact != number.Value)
+                throw new OverflowException("TOML integer outside signed 64-bit range");
+        }
+        return JsonConversion.Parse(JsonSerializer.Serialize(Toml.ToModel(syntax)));
+    }
+
     private static Document ParseYaml(string text)
     {
-        var input = new DeserializerBuilder()
+        return new DeserializerBuilder()
+            .WithNodeDeserializer(new YamlNumberReader())
             .WithAttemptingUnquotedStringTypeDeserialization()
+            .WithNodeTypeResolver(new YamlTypes())
             .WithDuplicateKeyChecking()
-            .Build().Deserialize<object>(text);
-        return JsonConversion.Parse(JsonSerializer.Serialize(input));
+            .Build().Deserialize<Document>(text)
+            ?? throw new FormatException("expected a YAML mapping");
+    }
+
+    private sealed class YamlScalarWriter : IYamlTypeConverter
+    {
+        public bool Accepts(Type type) =>
+            type == typeof(BigInteger) || type == typeof(string) || type == typeof(double);
+
+        public object ReadYaml(IParser parser, Type type, ObjectDeserializer nested) =>
+            throw new NotSupportedException();
+
+        public void WriteYaml(IEmitter emitter, object? value, Type type, ObjectSerializer nested)
+        {
+            if (value is double floating)
+            {
+                string literal = floating switch
+                {
+                    double.PositiveInfinity => ".inf",
+                    double.NegativeInfinity => "-.inf",
+                    double.NaN => ".nan",
+                    _ => Numbers.FormatFloat(floating),
+                };
+                emitter.Emit(new Scalar(literal));
+            }
+            else if (value is BigInteger integer)
+                emitter.Emit(new Scalar(integer.ToString(CultureInfo.InvariantCulture)));
+            else
+                emitter.Emit(new Scalar(null, null, (string)value!, ScalarStyle.DoubleQuoted, false, true));
+        }
+    }
+
+    // Keep nested mappings compatible with Writer and let YamlNumberReader
+    // resolve explicit !!int tags before YamlDotNet narrows their values.
+    private sealed class YamlTypes : INodeTypeResolver
+    {
+        public bool Resolve(NodeEvent? node, ref Type currentType)
+        {
+            if (node is MappingStart && currentType == typeof(object))
+                currentType = typeof(Document);
+            else if (node is not Scalar || node.Tag != "tag:yaml.org,2002:int")
+                return false;
+            return true;
+        }
+    }
+
+    private sealed class YamlNumberReader : INodeDeserializer
+    {
+        public bool Deserialize(
+            IParser parser,
+            Type expectedType,
+            Func<IParser, Type, object?> nested,
+            out object? value,
+            ObjectDeserializer rootDeserializer)
+        {
+            value = null;
+            if (expectedType != typeof(object) ||
+                !parser.Accept<Scalar>(out var scalar))
+                return false;
+
+            bool taggedInteger = scalar.Tag == "tag:yaml.org,2002:int";
+            if (!taggedInteger && (!scalar.Tag.IsEmpty || scalar.Style != ScalarStyle.Plain))
+                return false;
+
+            value = Numbers.Interpret(scalar.Value);
+            if (taggedInteger && value is not (long or BigInteger))
+                throw new FormatException("invalid YAML integer");
+            if (value is not (long or double or BigInteger))
+                return false;
+            parser.MoveNext();
+            return true;
+        }
     }
 
     private static object ToToml(object? value)

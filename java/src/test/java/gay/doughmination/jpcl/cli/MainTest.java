@@ -5,6 +5,7 @@
 package gay.doughmination.jpcl.cli;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -65,6 +66,45 @@ class MainTest {
 
         TestRun again = run(List.of("fmt", "-w", file.toString()), "");
         assertEquals("", again.stderr());
+    }
+
+    @Test
+    void hasIsSilentAndDistinguishesNullFromMissing() throws IOException {
+        String document = "[app]\nname: null\nenabled: false\n";
+        for (String key : List.of("app.name", "app.enabled")) {
+            assertEquals(new TestRun(0, "", ""), run(List.of("has", "-", key), document));
+        }
+        assertEquals(new TestRun(1, "", ""), run(List.of("has", "-", "app.other"), document));
+        TestRun invalid = run(List.of("has", "-", "app.name"), "broken");
+        assertEquals(1, invalid.code());
+        assertEquals("", invalid.stdout());
+        assertFalse(invalid.stderr().isEmpty());
+        assertEquals(2, run(List.of("has", "-", "app..name"), document).code());
+    }
+
+    @Test
+    void queryPathsAndUpdate() throws IOException {
+        String source = "root: {\"a.b\": null, \"a/b\": [1], n: 2.0}";
+        assertEquals("root\nroot.a\\.b\nroot.a/b\nroot.n\n", run(List.of("keys", "-r", "-"), source).stdout());
+        assertEquals("float\n", run(List.of("type", "-", "root.n"), source).stdout());
+        assertEquals("array\n", run(List.of("type", "--pointer", "-", "/root/a~1b"), source).stdout());
+        assertEquals(2, run(List.of("get", "--pointer", "-", "/root/~2"), source).code());
+
+        String number = "18446744073709551617";
+        var updated = run(List.of("set", "--pointer", "-", "/root/a.b/id", number), source);
+        assertEquals(0, updated.code());
+        var lookup = run(List.of("get", "--pointer", "-", "/root/a.b/id"), updated.stdout());
+        assertEquals(number + "\n", lookup.stdout());
+    }
+
+    @Test
+    void iniUsesJsonLiteralsWithinSections() throws IOException {
+        String ini = "[app]\nid=18446744073709551617\nitems=[true,null,\"no\"]\n";
+        var parsed = run(List.of("from-ini", "-"), ini);
+        assertEquals(0, parsed.code());
+        assertEquals(ini, run(List.of("to-ini", "-"), parsed.stdout()).stdout());
+        assertEquals(1, run(List.of("from-ini", "-"), ini + "id=1").code());
+        assertEquals(1, run(List.of("from-ini", "-"), ini + "[app]").code());
     }
 
     @Test

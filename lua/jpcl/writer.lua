@@ -2,6 +2,7 @@
 -- Copyright (c) 2026 Clove Twilight
 -- SPDX-License-Identifier: MIT
 
+local integer = require("jpcl.integer")
 local writer = {}
 local object_tag, array_tag = {}, {}
 local object_order = setmetatable({}, { __mode = "k" })
@@ -62,7 +63,7 @@ local function number_text(value)
     if value == -math.huge then return "-inf" end
     if math.type(value) == "integer" then return tostring(value) end
     if math.abs(value) < 1e16 and value % 1 == 0 then
-        return ("%.0f"):format(value == 0 and 0 or value)
+        return ("%.1f"):format(value)
     end
 
     -- Find the first decimal representation that reads back as the same float.
@@ -109,7 +110,7 @@ function writer.dumps(root, options)
     local indent, width = options.indent or 2, options.width or 88
     assert(math.tointeger(indent) and indent >= 0, "indent must be a non-negative integer")
     assert(math.tointeger(width) and width > 0, "width must be a positive integer")
-    if type(root) ~= "table" or root == writer.null or is_array(root) then
+    if type(root) ~= "table" or root == writer.null or integer.is_bigint(root) or is_array(root) then
         error("document root must be an object", 2)
     end
     local active = { [root] = true }
@@ -134,6 +135,7 @@ function writer.dumps(root, options)
 
     render = function(value, level, column, depth)
         if value == writer.null then return "null" end
+        if integer.is_bigint(value) then return tostring(value) end
         local kind = type(value)
         if kind == "string" then return quote(value, options.ensure_ascii) end
         if kind == "boolean" then return tostring(value) end
@@ -175,7 +177,8 @@ function writer.dumps(root, options)
     local preamble, sections = {}, {}
     for _, key in ipairs(keys_in_order(root, options.sort_keys)) do
         local value = root[key]
-        if type(value) == "table" and value ~= writer.null and not is_array(value) then
+        if type(value) == "table" and value ~= writer.null
+            and not integer.is_bigint(value) and not is_array(value) then
             if active[value] then error("cannot write a cyclic table", 0) end
             active[value] = true
             local lines = entries(value, 0, 0)

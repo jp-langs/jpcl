@@ -208,13 +208,11 @@ fn formatNumber(gpa: Allocator, value: f64) Allocator.Error![]const u8 {
     return formatFinite(gpa, value);
 }
 
-/// Render a finite float exactly as jpcl-py and jpcl-lang do, so all writers emit
-/// the same bytes: a whole number below 1e16 as an integer, anything else as the
-/// shortest round-tripping digits, in scientific notation when the exponent is
-/// below -4 or at least 16 (`1e-05`, `1e+16`).
+/// Keep a decimal point on whole floats, including negative zero.
 pub fn formatFinite(gpa: Allocator, value: f64) Allocator.Error![]const u8 {
     if (value == @trunc(value) and @abs(value) < 1e16) {
-        return std.fmt.allocPrint(gpa, "{d}", .{@as(i64, @intFromFloat(value))});
+        if (value == 0 and std.math.signbit(value)) return gpa.dupe(u8, "-0.0");
+        return std.fmt.allocPrint(gpa, "{d}.0", .{@as(i64, @intFromFloat(value))});
     }
 
     // `{e}` gives the shortest unique digits, as `d.ddde±x`
@@ -262,8 +260,8 @@ fn expectFinite(expected: []const u8, value: f64) !void {
 }
 
 test "float formatting matches the other writers" {
-    try expectFinite("3", 3.0);
-    try expectFinite("0", -0.0);
+    try expectFinite("3.0", 3.0);
+    try expectFinite("-0.0", -0.0);
     try expectFinite("0.1", 0.1);
     try expectFinite("123.456", 123.456);
     try expectFinite("1e-05", 1e-5);
@@ -308,7 +306,7 @@ test "document layout" {
 }
 
 test "root scalars are hoisted above sections" {
-    try expectRoundTrip("a: [null, 1.0, nan, -inf]\n[s]\nk:\n", "a: [null, 1, nan, -inf]\n\n[s]\nk:\n", .{});
+    try expectRoundTrip("a: [null, 1.0, nan, -inf]\n[s]\nk:\n", "a: [null, 1.0, nan, -inf]\n\n[s]\nk:\n", .{});
     try expectRoundTrip("", "", .{});
 }
 

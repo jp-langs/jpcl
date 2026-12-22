@@ -93,7 +93,10 @@ class Writer {
   /** Containers currently being rendered, to catch cycles. */
   private readonly active = new Set<object>();
 
-  constructor(options: StringifyOptions) {
+  constructor(
+    options: StringifyOptions,
+    private readonly preserveFloats = false,
+  ) {
     const { indent = 2, width = 88, sortKeys = false, ensureAscii = false } = options;
     if (!Number.isInteger(indent) || indent < 0) {
       throw new RangeError("indent must be an integer >= 0");
@@ -171,6 +174,7 @@ class Writer {
       case "bigint":
         return value.toString();
       case "number":
+        if (this.preserveFloats && Number.isFinite(value)) return formatFloat(value);
         return formatNumber(value);
     }
     if (isMapping(value)) return this.renderObject(value, level);
@@ -313,4 +317,16 @@ export function dumps(value: unknown, options: StringifyOptions = {}): string {
     );
   }
   return new Writer(options).document(value);
+}
+
+/** Internal CLI mode. The parser has represented every integer with bigint. */
+export function writeTyped(mapping: object, options: StringifyOptions = {}): string {
+  return new Writer(options, true).document(mapping);
+}
+
+/** Preserve whole floats and signed zero even if the shortest digits are integral. */
+export function formatFloat(value: number): string {
+  if (Object.is(value, -0)) return "-0.0";
+  const text = formatFinite(value);
+  return /[.e]/.test(text) ? text : text + ".0";
 }

@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Clove Twilight
 // SPDX-License-Identifier: MIT
 
-import { existsSync, realpathSync, writeFileSync } from "node:fs";
+import { existsSync, writeFileSync } from "node:fs";
 import { emitKeypressEvents, type Key } from "node:readline";
 
 import { main } from "./cli.js";
@@ -131,7 +131,7 @@ function runTui() {
       return;
     }
     try {
-      if (replace) writeAtomicSync(realpathSync(target), preview);
+      if (replace) writeAtomicSync(target, preview);
       else writeFileSync(target, preview, {
         flag: "wx",
         mode: 0o600,

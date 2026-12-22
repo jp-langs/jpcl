@@ -7,10 +7,12 @@ name: CI (csharp)
 on:
   push:
     paths:
+      - "conformance/**"
       - "c#/**"
       - ".github/workflows/ci-csharp.yml"
   pull_request:
     paths:
+      - "conformance/**"
       - "c#/**"
       - ".github/workflows/ci-csharp.yml"
 
@@ -25,6 +27,10 @@ jobs:
       - uses: actions/setup-dotnet@v5
         with:
           dotnet-version: "8.0.x"
+      - name: Run library and CLI regression tests
+        run: |
+          dotnet build 'c#/Jpcl.Tests' -m:1 -c Release
+          dotnet run --project 'c#/Jpcl.Tests' -c Release --no-build
       - name: Pack the library and CLI
         run: |
           dotnet pack 'c#/Jpcl/Jpcl.csproj' --configuration Release --output artifacts
@@ -33,6 +39,7 @@ jobs:
             dotnet pack 'c#/Jpcl.Cli/Jpcl.Cli.csproj' --configuration Release --output artifacts -p:ToolCommandName="$tool"
           done
       - name: Check the packaged CLI
+        shell: bash
         run: |
           version=$(dotnet msbuild 'c#/Jpcl.Cli/Jpcl.Cli.csproj' -getProperty:Version)
           cat > artifacts/NuGet.Config <<'XML'
@@ -57,3 +64,11 @@ jobs:
           for format in ini yaml toml json; do
             test "$(jpcli "to-$format" app.jp | jpcli "from-$format" - | jpcli get - app.port)" = 90
           done
+
+      - name: Shared conformance
+        shell: bash
+        run: |
+          python3 -m venv "$RUNNER_TEMP/oracle"
+          source "$RUNNER_TEMP/oracle/bin/activate"
+          python -m pip install PyYAML==6.0.3
+          python conformance/run.py csharp "$RUNNER_TEMP/jpcl-tools/jpcli"

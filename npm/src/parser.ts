@@ -60,7 +60,7 @@ export interface ParseOptions {
    * `"auto"` (default) parses integers as `number` while they are safe
    * integers and as `bigint` beyond that, so large IDs such as Discord
    * snowflakes keep every digit. `"bigint"` always produces `bigint`;
-   * `"number"` always produces `number`, accepting precision loss.
+   * `"number"` produces `number` or throws RangeError on precision loss.
    */
   integers?: IntegerMode;
 }

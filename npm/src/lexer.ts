@@ -109,7 +109,13 @@ function toInteger(text: string, mode: IntegerMode): number | bigint {
   const big = negative ? -BigInt(body) : BigInt(body);
   if (mode === "bigint") return big;
   const small = Number(big);
-  if (mode === "number" || Number.isSafeInteger(small)) return small;
+  if (Number.isSafeInteger(small)) return small;
+  if (mode === "number") {
+    if (!Number.isFinite(small) || BigInt(small) !== big) {
+      throw new RangeError("integer cannot be represented exactly as a number");
+    }
+    return small;
+  }
   return big;
 }
 

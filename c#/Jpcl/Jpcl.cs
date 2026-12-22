@@ -83,15 +83,36 @@ public static class Jpcl
         StringifyOptions? options = null
     ) => WriteText(path, Stringify(document, options));
 
+    internal static void CheckDestination(string path)
+    {
+        if (new FileInfo(path).LinkTarget != null)
+            throw new IOException($"refusing to replace symbolic link: {path}");
+    }
+
     internal static void WriteText(string path, string text)
     {
         string destination = Path.GetFullPath(path);
+        CheckDestination(destination);
         string temporary = Path.Combine(Path.GetDirectoryName(destination)!, $".jpcl-{Guid.NewGuid():N}");
+        var options = new FileStreamOptions
+        {
+            Mode = FileMode.CreateNew,
+            Access = FileAccess.Write,
+            Share = FileShare.None,
+        };
+        if (!OperatingSystem.IsWindows())
+            options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+
+        var stream = new FileStream(temporary, options);
         try
         {
-            File.WriteAllText(temporary, text, new UTF8Encoding(false, true));
+            using (stream)
+            {
+                stream.Write(new UTF8Encoding(false, true).GetBytes(text));
+                stream.Flush(flushToDisk: true);
+            }
             if (!OperatingSystem.IsWindows() && File.Exists(destination))
-                File.SetUnixFileMode(temporary, File.GetUnixFileMode(destination));
+                File.SetUnixFileMode(temporary, File.GetUnixFileMode(destination) & (UnixFileMode)0x1FF);
             File.Move(temporary, destination, overwrite: true);
         }
         finally

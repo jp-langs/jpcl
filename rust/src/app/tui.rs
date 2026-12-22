@@ -102,7 +102,7 @@ fn preview(command: &str) -> io::Result<()> {
         "--".into(),
         if file == "-" { "./-".into() } else { file },
     ];
-    if matches!(command, "get" | "set") {
+    if matches!(command, "get" | "has" | "set") {
         let Some(path) = input("Dotted path")? else {
             return Ok(());
         };
@@ -122,6 +122,16 @@ fn preview(command: &str) -> io::Result<()> {
         stdin: &mut || Ok(Vec::new()),
     }
     .run(&args)?;
+    if command == "has" && errors.is_empty() {
+        let message = if status == 0 {
+            "Path exists"
+        } else {
+            "Path missing"
+        };
+        draw("Check path", &[message.into()], 0, "Enter  Back")?;
+        key()?;
+        return Ok(());
+    }
     let content = String::from_utf8_lossy(if status == 0 { &out } else { &errors });
     let lines: Vec<_> = content.lines().map(str::to_owned).collect();
     let mut row = 0;
@@ -191,12 +201,16 @@ pub(super) fn run(cli: &mut Cli, args: &[String]) -> io::Result<u8> {
 }
 
 fn menu() -> io::Result<u8> {
-    let commands = super::commands();
+    let commands: Vec<_> = super::commands()
+        .into_iter()
+        .filter(|command| !matches!(command.name, "keys" | "type"))
+        .collect();
     let mut labels: Vec<_> = commands
         .iter()
         .map(|command| match command.name {
             "fmt" => "Format document".to_owned(),
             "check" => "Validate document".to_owned(),
+            "has" => "Check path".to_owned(),
             "get" => "Look up value".to_owned(),
             "set" => "Edit value".to_owned(),
             name => name

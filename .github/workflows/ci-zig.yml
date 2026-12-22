@@ -8,11 +8,15 @@ on:
   push:
     branches: [main, master]
     paths:
+      - "conformance/**"
       - "zig/**"
+      - "go/**"
       - ".github/workflows/ci-zig.yml"
   pull_request:
     paths:
+      - "conformance/**"
       - "zig/**"
+      - "go/**"
       - ".github/workflows/ci-zig.yml"
   workflow_dispatch:
 
@@ -55,3 +59,21 @@ jobs:
       - name: Validate the bundled .jp file
         shell: bash
         run: zig build run -- check data/*.jp
+
+      - uses: actions/setup-go@v6
+        if: runner.os == 'Linux'
+        with:
+          go-version-file: go/go.mod
+          cache-dependency-path: go/go.sum
+
+      - name: Shared conformance
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          zig build tools
+          python3 -m venv "$RUNNER_TEMP/oracle"
+          source "$RUNNER_TEMP/oracle/bin/activate"
+          python -m pip install PyYAML==6.0.3
+          python ../conformance/run.py zig zig-out/bin/jpcl
+          python ../conformance/run.py zig-tools zig-out/bin/jpcli
+          zig-out/bin/jptui --help

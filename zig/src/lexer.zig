@@ -424,13 +424,13 @@ const keywords = [_]struct { []const u8, Value }{
 
 /// Interpret an unquoted token: keyword, then number, then plain string.
 /// An empty or whitespace-only token means "no value" and yields null.
-pub fn interpretBare(text: []const u8) Value {
+pub fn interpretBare(text: []const u8) error{Overflow}!Value {
     const token = trimSpace(text);
     if (token.len == 0) return .null;
     for (keywords) |keyword| {
         if (std.ascii.eqlIgnoreCase(token, keyword[0])) return keyword[1];
     }
-    return parseNumber(token) orelse .{ .string = token };
+    return (try parseNumber(token)) orelse .{ .string = token };
 }
 
 const Digits = enum { decimal, hex, octal, binary };
@@ -491,22 +491,8 @@ fn isFloat(text: []const u8) bool {
     return i == text.len;
 }
 
-fn withoutUnderscores(buffer: []u8, text: []const u8) []const u8 {
-    var length: usize = 0;
-    for (text) |char| {
-        if (char == '_') continue;
-        buffer[length] = char;
-        length += 1;
-    }
-    return buffer[0..length];
-}
-
-/// Numbers with `_` separators, a sign and `0x`/`0o`/`0b` prefixes, as in TOML and Python.
-fn parseNumber(text: []const u8) ?Value {
-    var scratch: [128]u8 = undefined;
-    // Treat tokens longer than 128 bytes as strings.
-    if (text.len > scratch.len) return null;
-
+/// Validate the complete token before reporting range errors.
+fn parseNumber(text: []const u8) error{Overflow}!?Value {
     const signed = text[0] == '+' or text[0] == '-';
     const body = if (signed) text[1..] else text;
 
@@ -525,24 +511,21 @@ fn parseNumber(text: []const u8) ?Value {
                 .binary => 2,
                 .decimal => unreachable,
             };
-            const digits = withoutUnderscores(&scratch, body[2..]);
-            const magnitude = std.fmt.parseInt(i128, digits, base) catch return null;
-            return .{ .integer = if (text[0] == '-') -magnitude else magnitude };
+            const digits = if (body[2] == '_') body[3..] else body[2..];
+            const magnitude = std.fmt.parseInt(u128, digits, base) catch return error.Overflow;
+            if (text[0] == '-' and magnitude == 1 << 127) return .{ .integer = std.math.minInt(i128) };
+            const integer = std.math.cast(i128, magnitude) orelse return error.Overflow;
+            return .{ .integer = if (text[0] == '-') -integer else integer };
         }
     }
 
-    const end = groupedDigits(text, @intFromBool(signed));
-    if (end == text.len) {
-        const clean = withoutUnderscores(&scratch, text);
-        // Beyond i128, fall back to a float, as the Go port does for int64
-        if (std.fmt.parseInt(i128, clean, 10)) |integer| {
-            return .{ .integer = integer };
-        } else |_| {}
-        return .{ .float = std.fmt.parseFloat(f64, clean) catch return null };
+    if (groupedDigits(text, @intFromBool(signed)) == text.len) {
+        return .{ .integer = std.fmt.parseInt(i128, text, 10) catch return error.Overflow };
     }
-
     if (isFloat(text)) {
-        return .{ .float = std.fmt.parseFloat(f64, withoutUnderscores(&scratch, text)) catch return null };
+        const value = std.fmt.parseFloat(f64, text) catch return null;
+        if (!std.math.isFinite(value)) return error.Overflow;
+        return .{ .float = value };
     }
     return null;
 }
@@ -552,22 +535,22 @@ test "bare tokens" {
     const expectEqual = std.testing.expectEqual;
     const expectEqualStrings = std.testing.expectEqualStrings;
 
-    try expectEqual(Value.null, interpretBare("   "));
-    try expectEqual(true, interpretBare("True").bool);
-    try expectEqual(Value.null, interpretBare("None"));
-    try expectEqual(@as(i128, 1000), interpretBare("1_000").integer);
-    try expectEqual(@as(i128, -255), interpretBare("-0xff").integer);
-    try expectEqual(@as(i128, 493), interpretBare("0o755").integer);
-    try expectEqual(@as(i128, 5), interpretBare("0b_101").integer);
-    try expectEqual(@as(f64, 0.5), interpretBare(".5").float);
-    try expectEqual(@as(f64, 5), interpretBare("5.").float);
-    try expectEqual(@as(f64, 1e-7), interpretBare("1e-7").float);
-    try expect(std.math.isNan(interpretBare("-NaN").float));
-    try expect(std.math.isNegativeInf(interpretBare("-Infinity").float));
-    try expectEqualStrings("12abc", interpretBare("12abc").string);
-    try expectEqualStrings("1__0", interpretBare("1__0").string);
-    try expectEqualStrings("0x", interpretBare("0x").string);
-    try expectEqualStrings("0xf_", interpretBare("0xf_").string);
-    try expectEqualStrings("#8496AD", interpretBare("#8496AD").string);
-    try expectEqual(@as(i128, 111111111111111111), interpretBare("111111111111111111").integer);
+    try expectEqual(Value.null, (try interpretBare("   ")));
+    try expectEqual(true, (try interpretBare("True")).bool);
+    try expectEqual(Value.null, (try interpretBare("None")));
+    try expectEqual(@as(i128, 1000), (try interpretBare("1_000")).integer);
+    try expectEqual(@as(i128, -255), (try interpretBare("-0xff")).integer);
+    try expectEqual(@as(i128, 493), (try interpretBare("0o755")).integer);
+    try expectEqual(@as(i128, 5), (try interpretBare("0b_101")).integer);
+    try expectEqual(@as(f64, 0.5), (try interpretBare(".5")).float);
+    try expectEqual(@as(f64, 5), (try interpretBare("5.")).float);
+    try expectEqual(@as(f64, 1e-7), (try interpretBare("1e-7")).float);
+    try expect(std.math.isNan((try interpretBare("-NaN")).float));
+    try expect(std.math.isNegativeInf((try interpretBare("-Infinity")).float));
+    try expectEqualStrings("12abc", (try interpretBare("12abc")).string);
+    try expectEqualStrings("1__0", (try interpretBare("1__0")).string);
+    try expectEqualStrings("0x", (try interpretBare("0x")).string);
+    try expectEqualStrings("0xf_", (try interpretBare("0xf_")).string);
+    try expectEqualStrings("#8496AD", (try interpretBare("#8496AD")).string);
+    try expectEqual(@as(i128, 111111111111111111), (try interpretBare("111111111111111111")).integer);
 }

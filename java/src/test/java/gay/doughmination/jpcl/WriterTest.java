@@ -15,8 +15,8 @@ class WriterTest {
 
     @Test
     void floatFormattingMatchesTheOtherWriters() {
-        assertEquals("3", Writer.formatFinite(3.0));
-        assertEquals("0", Writer.formatFinite(-0.0));
+        assertEquals("3.0", Writer.formatFinite(3.0));
+        assertEquals("-0.0", Writer.formatFinite(-0.0));
         assertEquals("0.1", Writer.formatFinite(0.1));
         assertEquals("123.456", Writer.formatFinite(123.456));
         assertEquals("1e-05", Writer.formatFinite(1e-5));
@@ -57,7 +57,7 @@ class WriterTest {
     @Test
     void rootScalarsAreHoistedAboveSections() throws JPDecodeException {
         String text = roundTrip("a: [null, 1.0, nan, -inf]\n[s]\nk:\n", StringifyOptions.DEFAULT);
-        assertEquals("a: [null, 1, nan, -inf]\n\n[s]\nk:\n", text);
+        assertEquals("a: [null, 1.0, nan, -inf]\n\n[s]\nk:\n", text);
         assertEquals("", roundTrip("", StringifyOptions.DEFAULT));
     }
 

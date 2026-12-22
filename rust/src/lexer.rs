@@ -396,20 +396,20 @@ const KEYWORDS: [(&str, Value); 14] = [
 
 /// Interpret an unquoted token: keyword, then number, then plain string.
 /// An empty or whitespace-only token means "no value" and yields null.
-pub fn interpret_bare(text: &str) -> Value {
+pub fn interpret_bare(text: &str) -> Option<Value> {
     let token = trim_space(text);
 
     if token.is_empty() {
-        return Value::Null;
+        return Some(Value::Null);
     }
 
     for (word, value) in KEYWORDS {
         if token.eq_ignore_ascii_case(word) {
-            return value;
+            return Some(value);
         }
     }
 
-    parse_number(token).unwrap_or_else(|| Value::String(token.to_string()))
+    parse_number(token)
 }
 
 /// Match `D+(_D+)*` at `i` and return the end, or None.
@@ -512,41 +512,37 @@ fn parse_number(text: &str) -> Option<Value> {
 
         if let Some(base) = base {
             if !radix_digits(base, &body[2..]) {
-                return None;
+                return Some(Value::String(text.into()));
             }
 
-            let digits = text[usize::from(signed) + 2..].replace('_', "");
-            // Beyond i128 a radix literal stays a plain string, as in the Go and Zig ports
-            let magnitude = i128::from_str_radix(&digits, base).ok()?;
-            return Some(Value::Integer(if bytes[0] == b'-' {
-                -magnitude
-            } else {
-                magnitude
-            }));
+            let mut digits = text[usize::from(signed) + 2..].replace('_', "");
+            if bytes[0] == b'-' {
+                digits.insert(0, '-');
+            }
+            return i128::from_str_radix(&digits, base).ok().map(Value::Integer);
         }
     }
 
     let clean = text.replace('_', "");
 
     if grouped_digits(bytes, usize::from(signed)) == Some(bytes.len()) {
-        // Beyond i128, fall back to a float, as the Go and Zig ports do
-        if let Ok(integer) = clean.parse::<i128>() {
-            return Some(Value::Integer(integer));
-        }
-
-        return clean.parse::<f64>().ok().map(Value::Float);
+        return clean.parse::<i128>().ok().map(Value::Integer);
     }
 
     if is_float(bytes) {
         return clean.parse::<f64>().ok().map(Value::Float);
     }
 
-    None
+    Some(Value::String(text.into()))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn interpret_bare(text: &str) -> Value {
+        super::interpret_bare(text).unwrap()
+    }
 
     fn string(text: &str) -> Value {
         Value::String(text.into())

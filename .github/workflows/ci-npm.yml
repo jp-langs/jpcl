@@ -8,10 +8,12 @@ on:
   push:
     branches: [main, master]
     paths:
+      - "conformance/**"
       - "npm/**"
       - ".github/workflows/ci-npm.yml"
   pull_request:
     paths:
+      - "conformance/**"
       - "npm/**"
       - ".github/workflows/ci-npm.yml"
   workflow_dispatch:
@@ -60,6 +62,15 @@ jobs:
         shell: bash
         run: bun dist/bin.js check data/*.jp
 
+      - name: Shared conformance
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          python3 -m venv "$RUNNER_TEMP/oracle"
+          source "$RUNNER_TEMP/oracle/bin/activate"
+          python -m pip install PyYAML==6.0.3
+          python ../conformance/run.py npm node dist/jpcli.js
+
   node:
     name: node ${{ matrix.node }}
     runs-on: ubuntu-latest
@@ -87,6 +98,7 @@ jobs:
 
       # The package ships for Node, so make sure the compiled output runs there.
       - name: Smoke-test the built package under Node
+        shell: bash
         run: |
           node dist/bin.js --version
           node dist/jpcli.js --version

@@ -5,18 +5,25 @@
 import * as toml from "smol-toml";
 import * as yaml from "yaml";
 import { isPlainObject, type JPObject } from "./values.js";
-import { formatFinite } from "./writer.js";
+import { formatFloat } from "./writer.js";
 
-/** `JSON.parse`, keeping integers beyond 2^53 exact as `bigint`. */
+/** `JSON.parse`, keeping every integer distinct from floats as `bigint`. */
 export function parseJson(text: string): unknown {
-  const reviver = (_key: string, value: unknown, context?: { source?: string }) => {
-    const source = context?.source;
-    if (typeof value === "number" && !Number.isSafeInteger(value) && source && /^-?\d+$/.test(source)) {
-      return BigInt(source);
-    }
-    return value;
-  };
-  return JSON.parse(text, reviver as (key: string, value: unknown) => unknown);
+  // Node 20 lacks reviver context.source. Validate before replacing numeric
+  // tokens with indexes so even nested values and strings stay unambiguous.
+  const parsed = JSON.parse(text);
+  if (!/\d/.test(text)) return parsed;
+
+  const numbers: (number | bigint)[] = [];
+  const tokens = /"(?:[^"\\]|\\.)*"|-?\d+(?:\.\d+)?(?:[Ee][+-]?\d+)?/g;
+  const indexed = text.replace(tokens, token => {
+    if (token.startsWith('"')) return token;
+    const exact = /^-?\d+$/.test(token) ? BigInt(token) : Number(token);
+    return String(numbers.push(exact) - 1);
+  });
+  return JSON.parse(indexed, (_, value) =>
+    typeof value === "number" ? numbers[value] : value
+  );
 }
 
 /**
@@ -32,7 +39,7 @@ export function toJson(value: unknown, indent: number, level = 0): string {
     case "number":
       if (Number.isNaN(value)) return "NaN";
       if (!Number.isFinite(value)) return value > 0 ? "Infinity" : "-Infinity";
-      return formatFinite(value);
+      return formatFloat(value);
     case "boolean":
     case "string":
       return JSON.stringify(value);
@@ -69,7 +76,8 @@ function parseIni(text: string): Record<string, unknown> {
     const value = line.slice(separator + 1).trim();
     try {
       section[key] = parseJson(value);
-    } catch {
+    } catch (error) {
+      if (!(error instanceof SyntaxError)) throw error;
       section[key] = value;
     }
   }
@@ -101,6 +109,8 @@ function writeIni(data: JPObject): string {
 
 function checkToml(value: unknown): void {
   if (value === null) throw new Error("TOML cannot represent null values");
+  // smol-toml renders whole floats with toFixed(1), which drops this sign.
+  if (Object.is(value, -0)) throw new Error("TOML writer cannot preserve negative zero");
   if (typeof value === "object") Object.values(value).forEach(checkToml);
 }
 
@@ -115,15 +125,25 @@ export const codecs: Record<string, Codec> = {
     decode: parseJson,
   },
   yaml: {
-    encode: (data, indent) => yaml.stringify(data, { indent }),
+    encode(data, indent) {
+      const document = new yaml.Document(data, { compat: "yaml-1.1" });
+      yaml.visit(document, {
+        Scalar(_, node) {
+          if (typeof node.value === "number" && Number.isInteger(node.value)) {
+            node.minFractionDigits = 1;
+          }
+        },
+      });
+      return document.toString({ indent });
+    },
     decode: text => yaml.parse(text, { intAsBigInt: true }),
   },
   toml: {
     encode(data) {
       checkToml(data);
-      return toml.stringify(data);
+      return toml.stringify(data, { numbersAsFloat: true });
     },
-    decode: text => toml.parse(text, { integersAsBigInt: "asNeeded" }),
+    decode: text => toml.parse(text, { integersAsBigInt: true }),
   },
   ini: {
     encode: writeIni,

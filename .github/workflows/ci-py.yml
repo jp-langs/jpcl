@@ -8,10 +8,12 @@ on:
   push:
     branches: [main, master]
     paths:
+      - "conformance/**"
       - "py/**"
       - ".github/workflows/ci-py.yml"
   pull_request:
     paths:
+      - "conformance/**"
       - "py/**"
       - ".github/workflows/ci-py.yml"
   workflow_dispatch:
@@ -66,3 +68,10 @@ jobs:
       - name: Validate the bundled .jp files
         shell: bash
         run: uv run jpcl check data/*.jp
+
+      - name: Shared conformance
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          source .venv/bin/activate
+          python ../conformance/run.py py jpcli

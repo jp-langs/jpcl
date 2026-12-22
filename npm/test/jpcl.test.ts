@@ -192,9 +192,8 @@ describe("reading", () => {
 
   test("integers option", () => {
     expect((jpcl.loads("[s]\na: 1\n", { integers: "bigint" }).s as any).a).toBe(1n);
-    expect((jpcl.loads("[s]\na: 111111111111111111\n", { integers: "number" }).s as any).a).toBe(
-      111111111111111111,
-    );
+    expect(() => jpcl.loads("a: 111111111111111111", { integers: "number" })).toThrow(RangeError);
+    expect(jpcl.loads("a: 9007199254740992", { integers: "number" }).a).toBe(2 ** 53);
     expect(() => jpcl.loads("", { integers: "nope" as any })).toThrow(RangeError);
   });
 
@@ -753,6 +752,56 @@ function sampleFile(contents = SAMPLE): string {
 }
 
 describe("cli", () => {
+  test("validate emits independent JSON lines and continues after errors", () => {
+    const file = sampleFile();
+    const result = run(["validate", "--json", "-", file], "invalid");
+    expect(result.code).toBe(1);
+    expect(result.err).toBe("");
+    const rows = result.out.trim().split("\n").map(line => JSON.parse(line));
+    expect(rows).toEqual([
+      {
+        file: "-",
+        valid: false,
+        error: expect.any(String),
+      },
+      {
+        file,
+        valid: true,
+      },
+    ]);
+  });
+
+  test("conversion refuses input aliases", () => {
+    const file = sampleFile();
+    const alias = file + ".link";
+    fs.linkSync(file, alias);
+    expect(run(["to-json", "--output", alias, file]).code).toBe(2);
+    expect(fs.readFileSync(file, "utf8")).toBe(SAMPLE);
+  });
+
+  test("has counts false and null as present", () => {
+    const text = "[app]\nactive: false\nempty: null";
+    for (const path of ["app.active", "app.empty", "other.missing"]) {
+      const result = run(["has", "-", path], text);
+      expect(result.code).toBe(path === "other.missing" ? 1 : 0);
+      expect(result.out).toBe("");
+      expect(result.err).toBe("");
+    }
+    expect(run(["has", "-", "app.empty"], "invalid").err).not.toBe("");
+  });
+
+  test("pointer segments preserve dots and decode RFC 6901 escapes once", () => {
+    const text = 'root: {"a.b": {"x/~": 1.0}, values: [false]}';
+    expect(run(["type", "--pointer", "-", "/root/a.b/x~1~0"], text).out).toBe("float\n");
+    expect(run(["type", "--pointer", "-", "/root/~2"], text).code).toBe(2);
+    const result = run(["keys", "--json", "-r", "-", "root"], text);
+    expect(JSON.parse(result.out)).toEqual([
+      "a\\.b",
+      "a\\.b.x/~",
+      "values",
+    ]);
+  });
+
   test("check ok", () => {
     const result = run(["check", sampleFile()]);
     expect(result.code).toBe(0);
@@ -854,6 +903,38 @@ describe("jpcli", () => {
       expect(jpcl.loads(decoded.out)).toEqual(jpcl.loads(source));
     });
   }
+
+  test("YAML quotes ambiguous strings and keys for legacy readers", () => {
+    const output = run(["to-yaml", "-"], 'yes: ["on", "2026-12-21"]');
+    expect(output.out).toContain('"yes":');
+    expect(output.out).toContain('"on"');
+    expect(output.out).toContain('"2026-12-21"');
+  });
+
+  test("JSON integer recovery skips strings, escapes and floating point tokens", () => {
+    const source = String.raw`{"a":["12345678901234567\"9", -9007199254740993, 1.23e-2, 4]}`;
+    const output = run(["from-json", "-"], source);
+    expect(jpcl.loads(output.out).a).toEqual([
+      '12345678901234567"9',
+      -9007199254740993n,
+      0.0123,
+      4,
+    ]);
+  });
+
+  test("typed CLI writes preserve float tokens, including signed zero", () => {
+    const file = sampleFile("values:[1,1.0,-0.0,1e4]");
+    const formatted = "values: [1, 1.0, -0.0, 10000.0]\n";
+    expect(run(["fmt", "-w", file]).code).toBe(0);
+    expect(fs.readFileSync(file, "utf8")).toBe(formatted);
+    expect(run(["set", "-w", file, "more", "[1.0,1]"]).code).toBe(0);
+    expect(fs.readFileSync(file, "utf8")).toBe(formatted + "more: [1.0, 1]\n");
+    for (const format of ["json", "yaml", "ini"]) {
+      const encoded = run(["to-" + format, "-"], formatted);
+      expect(run(["from-" + format, "-"], encoded.out).out).toBe(formatted);
+    }
+    expect(run(["to-toml", "-"], formatted).code).toBe(1);
+  });
 
   test("set previews by default and saves only with -w", () => {
     const file = sampleFile("[app]\nport: 1\n");

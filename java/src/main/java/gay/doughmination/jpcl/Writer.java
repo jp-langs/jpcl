@@ -208,15 +208,13 @@ final class Writer {
         return formatFinite(value);
     }
 
-    /**
-     * Render a finite float exactly as the other ports do, so all writers emit
-     * the same bytes: a whole number below 1e16 as an integer, anything else as
-     * the shortest round-tripping digits, in scientific notation when the
-     * exponent is below -4 or at least 16 ({@code 1e-05}, {@code 1e+16}).
-     */
+    /** Keep a decimal point on whole floats, including negative zero. */
     static String formatFinite(double value) {
         if (value == Math.rint(value) && Math.abs(value) < 1e16) {
-            return Long.toString((long) value);
+            if (value == 0 && Double.doubleToLongBits(value) < 0) {
+                return "-0.0";
+            }
+            return Long.toString((long) value) + ".0";
         }
 
         BigDecimal shortest = shortestDigits(Math.abs(value));

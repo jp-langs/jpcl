@@ -10,32 +10,52 @@ import (
 	"io"
 	"os"
 	"strings"
+	"unicode/utf8"
 
 	jpcl "github.com/jpcl-lang/jpcl/go/v2"
 )
 
 func Main(name string) {
-	if name == "jpcli" && len(os.Args) == 2 && os.Args[1] == "--version" {
-		fmt.Println(name, jpcl.Version)
-		return
+	if len(os.Args) == 2 {
+		switch os.Args[1] {
+		case "--version":
+			fmt.Println(name, jpcl.Version)
+			return
+		case "--help", "-h":
+			fmt.Print(strings.ReplaceAll(mainUsage(), "jpcli", name))
+			return
+		}
 	}
 	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr, os.Stdin))
 }
 
+func invalidPath(path string) bool {
+	return path == "" || strings.HasPrefix(path, ".") || strings.HasSuffix(path, ".") || strings.Contains(path, "..")
+}
+
 func cmdSet(args []string, stdout, stderr io.Writer, stdin io.Reader) int {
 	flags := flag.NewFlagSet("set", flag.ContinueOnError)
-	flags.SetOutput(stderr)
+	flags.SetOutput(io.Discard)
+	pointer := flags.Bool("pointer", false, "object pointer")
 	write := flags.Bool("w", false, "replace input (drops comments)")
 	flags.BoolVar(write, "write", false, "replace input (drops comments)")
 	raw := flags.Bool("raw", false, "use literal string")
-	flags.Usage = func() { fmt.Fprintln(stderr, "usage: jpcli set [-w|--write] [--raw] file path JSON_VALUE") }
-	if err := flags.Parse(args); err == flag.ErrHelp {
+	flags.BoolVar(raw, "r", false, "use literal string")
+	flags.Usage = func() {
+		fmt.Fprintln(flags.Output(), "usage: jpcli set [-w|--write] [--raw] [--pointer] file path JSON_VALUE")
+	}
+	if err := parseFlags(flags, args); err == flag.ErrHelp {
+		flags.SetOutput(stdout)
+		flags.Usage()
 		return 0
 	} else if err != nil {
+		fmt.Fprintln(stderr, err)
 		return 2
 	}
 	file, path, text := flags.Arg(0), flags.Arg(1), flags.Arg(2)
-	if flags.NArg() != 3 || strings.HasPrefix(path, ".") || strings.HasSuffix(path, ".") || strings.Contains(path, "..") || path == "" || (*write && file == "-") {
+	parts, pathErr := pathParts(path, *pointer)
+	if flags.NArg() != 3 || pathErr != nil || len(parts) > jpcl.MaxDepth+1 || !utf8.ValidString(text) || !utf8.ValidString(path) || (*write && file == "-") {
+		flags.SetOutput(stderr)
 		flags.Usage()
 		return 2
 	}
@@ -45,9 +65,7 @@ func cmdSet(args []string, stdout, stderr io.Writer, stdin io.Reader) int {
 		value, err = parseJSONOrdered([]byte(text))
 	}
 	if err == nil {
-		cfg := jpcl.NewJPConfig(data, jpcl.ConfigOptions{})
-		err = cfg.SetPath(path, value)
-		data = cfg.ToDict()
+		err = assign(data, parts, value)
 	}
 	if err == nil {
 		opts := formatOptions(2, 88, false)

@@ -5,6 +5,7 @@
 import configparser
 import io
 import json
+import re
 import tomllib
 from datetime import date, time
 
@@ -21,6 +22,22 @@ class _DocumentLoader(yaml.SafeLoader):
         return super().compose_node(parent, index)
 
 
+# YAML 1.2 writers can emit exponents without a decimal point or sign.
+_DocumentLoader.add_implicit_resolver(
+    "tag:yaml.org,2002:float",
+    re.compile(r"^[-+]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)[eE][-+]?[0-9]+$"),
+    list("-+0123456789."),
+)
+
+
+class _DocumentDumper(yaml.SafeDumper):
+    def represent_str(self, value):
+        return self.represent_scalar("tag:yaml.org,2002:str", value, style='"')
+
+
+_DocumentDumper.add_representer(str, _DocumentDumper.represent_str)
+
+
 def _ini() -> configparser.ConfigParser:
     parser = configparser.ConfigParser(
         interpolation=None,
@@ -34,7 +51,7 @@ def _ini() -> configparser.ConfigParser:
 def _ini_value(text: str):
     try:
         return json.loads(text)
-    except ValueError:
+    except json.JSONDecodeError:
         return text
 
 
@@ -86,7 +103,13 @@ def encode(name: str, data: dict, indent: int) -> str:
     if name == "toml":
         return tomli_w.dumps(data, indent=indent)
     if name == "yaml":
-        return yaml.safe_dump(data, sort_keys=False, allow_unicode=True, indent=indent)
+        return yaml.dump(
+            data,
+            Dumper=_DocumentDumper,
+            sort_keys=False,
+            allow_unicode=True,
+            indent=indent,
+        )
 
     parser = _ini()
     parser.add_section(configparser.UNNAMED_SECTION)

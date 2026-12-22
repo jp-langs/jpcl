@@ -1,0 +1,16 @@
+<!-- Jpcl.Tests.csproj
+Copyright (c) 2026 Clove Twilight
+SPDX-License-Identifier: MIT
+-->
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../Jpcl.Cli/Jpcl.Cli.csproj" />
+  </ItemGroup>
+</Project>

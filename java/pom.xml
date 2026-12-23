@@ -35,14 +35,14 @@ SPDX-License-Identifier: MIT
     </developers>
 
     <scm>
-        <url>https://github.com/jpcl-lang/jpcl</url>
-        <connection>scm:git:https://github.com/jpcl-lang/jpcl.git</connection>
-        <developerConnection>scm:git:git@github.com:jpcl-lang/jpcl.git</developerConnection>
+        <url>https://github.com/jp-langs/jpcl</url>
+        <connection>scm:git:https://github.com/jp-langs/jpcl.git</connection>
+        <developerConnection>scm:git:git@github.com:jp-langs/jpcl.git</developerConnection>
     </scm>
 
     <issueManagement>
         <system>GitHub</system>
-        <url>https://github.com/jpcl-lang/jpcl/issues</url>
+        <url>https://github.com/jp-langs/jpcl/issues</url>
     </issueManagement>
 
     <properties>

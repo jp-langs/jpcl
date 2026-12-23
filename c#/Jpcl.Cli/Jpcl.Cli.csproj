@@ -14,7 +14,7 @@ SPDX-License-Identifier: MIT
     <Authors>Clove Twilight</Authors>
     <Description>Command-line tools for checking, formatting, and converting JPCL configuration files.</Description>
     <PackageProjectUrl>https://jpcl.is-a.wiki</PackageProjectUrl>
-    <RepositoryUrl>https://github.com/jpcl-lang/jpcl</RepositoryUrl>
+    <RepositoryUrl>https://github.com/jp-langs/jpcl</RepositoryUrl>
     <RepositoryType>git</RepositoryType>
     <PackageLicenseExpression>MIT</PackageLicenseExpression>
     <PackageReadmeFile>README.md</PackageReadmeFile>

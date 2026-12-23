@@ -12,7 +12,7 @@ SPDX-License-Identifier: MIT
     <PackageId>Jpcl</PackageId>
     <Authors>Clove Twilight</Authors>
     <PackageProjectUrl>https://jpcl.is-a.wiki</PackageProjectUrl>
-    <RepositoryUrl>https://github.com/jpcl-lang/jpcl</RepositoryUrl>
+    <RepositoryUrl>https://github.com/jp-langs/jpcl</RepositoryUrl>
     <RepositoryType>git</RepositoryType>
     <PackageLicenseExpression>MIT</PackageLicenseExpression>
     <PackageReadmeFile>README.md</PackageReadmeFile>

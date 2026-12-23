@@ -82,5 +82,5 @@ changelog:
 
 release:
   github:
-    owner: jpcl-lang
+    owner: jp-langs
     name: jpcl

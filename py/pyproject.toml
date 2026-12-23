@@ -31,9 +31,9 @@ classifiers = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/jpcl-lang/jpcl#readme"
-Repository = "https://github.com/jpcl-lang/jpcl"
-Issues = "https://github.com/jpcl-lang/jpcl/issues"
+Homepage = "https://github.com/jp-langs/jpcl#readme"
+Repository = "https://github.com/jp-langs/jpcl"
+Issues = "https://github.com/jp-langs/jpcl/issues"
 
 [project.scripts]
 jpcl = "jpcl.cli:main"

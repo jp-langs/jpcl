@@ -17,6 +17,14 @@ on:
       - "java/**"
       - ".github/workflows/ci-java.yml"
   workflow_dispatch:
+    inputs:
+      macos_runner:
+        description: macOS runner architecture
+        type: choice
+        options:
+          - macos-26-intel
+          - macos-latest
+        default: macos-26-intel
 
 permissions: {}
 
@@ -33,7 +41,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        os:
+          - ubuntu-latest
+          - windows-latest
+          - ${{ inputs.macos_runner == 'macos-latest' && 'macos-latest' || 'macos-26-intel' }}
     defaults:
       run:
         working-directory: java

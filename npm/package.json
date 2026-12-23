@@ -11,13 +11,13 @@
     "jp",
     "jpcl"
   ],
-  "homepage": "https://github.com/jpcl-lang/jpcl#readme",
+  "homepage": "https://github.com/jp-langs/jpcl#readme",
   "bugs": {
-    "url": "https://github.com/jpcl-lang/jpcl/issues"
+    "url": "https://github.com/jp-langs/jpcl/issues"
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/jpcl-lang/jpcl.git",
+    "url": "git+https://github.com/jp-langs/jpcl.git",
     "directory": "npm"
   },
   "license": "MIT",

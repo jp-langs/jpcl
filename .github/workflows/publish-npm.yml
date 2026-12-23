@@ -6,7 +6,7 @@ name: Publish (npm)
 
 # Publishes to npm with Trusted Publishing (OIDC) -- there are no npm tokens or
 # repository secrets to manage, and provenance is attached automatically.
-# See "Releasing" in npm/CONTRIBUTING.md for the one-time npm setup this expects.
+# The npm trusted publisher must match the GitHub owner, repo, workflow and environment.
 #
 # Runs on a published GitHub Release tagged npm/vX.Y.Z, or manually to retry.
 
@@ -36,6 +36,15 @@ jobs:
       - uses: actions/setup-node@v6
         with:
           node-version: 24
+
+      - name: Check npm repository identity
+        run: |
+          expected="git+${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}.git"
+          actual=$(node -p "require('./package.json').repository.url")
+          if [[ "$actual" != "$expected" ]]; then
+            echo "::error::Update npm/package.json repository.url to $expected and verify the npm trusted publisher."
+            exit 1
+          fi
 
       - name: Install dependencies
         run: bun install --frozen-lockfile

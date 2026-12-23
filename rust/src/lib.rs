@@ -102,12 +102,12 @@ pub fn write_atomic(path: &Path, data: &[u8]) -> std::io::Result<()> {
     let result = (|| {
         file.write_all(data)?;
         if let Some(meta) = existing {
-            let mut permissions = meta.permissions();
+            let permissions = meta.permissions();
             #[cfg(unix)]
-            {
+            let permissions = {
                 use std::os::unix::fs::PermissionsExt;
-                permissions.set_mode(permissions.mode() & 0o777);
-            }
+                fs::Permissions::from_mode(permissions.mode() & 0o777)
+            };
             file.set_permissions(permissions)?;
         }
         file.sync_all()?;

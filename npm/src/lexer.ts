@@ -107,6 +107,10 @@ function toInteger(text: string, mode: IntegerMode): number | bigint {
   const body = text.replace(/^[+-]/, "").replaceAll("_", "");
   // BigInt() accepts 0x/0o/0b prefixes but not a sign alongside them.
   const big = negative ? -BigInt(body) : BigInt(body);
+  return convertInteger(big, mode);
+}
+
+export function convertInteger(big: bigint, mode: IntegerMode): number | bigint {
   if (mode === "bigint") return big;
   const small = Number(big);
   if (Number.isSafeInteger(small)) return small;

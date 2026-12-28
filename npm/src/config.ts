@@ -14,6 +14,7 @@ import * as fs from "node:fs";
 import { dumps, loads } from "./core.js";
 import { dump, dumpSync, load, loadSync, toPath, type PathLike } from "./files.js";
 import type { ParseOptions } from "./parser.js";
+import { copyMetadata } from "./schema.js";
 import { isPlainObject, setOwn } from "./values.js";
 import type { StringifyOptions } from "./writer.js";
 
@@ -38,7 +39,7 @@ export interface SaveOptions extends StringifyOptions {
   atomic?: boolean;
 }
 
-const READ_OPTIONS = ["duplicateKeys", "integers"] as const;
+const READ_OPTIONS = ["duplicateKeys", "integers", "resolveSchema"] as const;
 const WRITE_OPTIONS = ["indent", "width", "sortKeys", "ensureAscii", "default"] as const;
 
 /** Config data is dynamic by nature, like the result of `JSON.parse`. */
@@ -73,6 +74,7 @@ export class JPConfig implements Iterable<[string, any]> {
     if (unknown.length) throw new TypeError(`unknown option(s): ${unknown.sort().join(", ")}`);
 
     this.#data = {};
+    if (data) copyMetadata(data, this.#data);
     for (const [key, value] of Object.entries(data ?? {})) setOwn(this.#data, key, value);
     this.path = path === null ? null : toPath(path);
     this.#readOptions = pick(options, READ_OPTIONS);

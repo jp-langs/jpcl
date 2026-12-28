@@ -97,7 +97,10 @@ jpcl set --write config.jp server.enabled false
 ### Validation and exit status
 
 Validation checks JPCL syntax and default parser rules, including duplicates
-and nesting. It has no schema or environment dependencies. With no flags, it
+and nesting. The portable contract has no schema or environment dependencies.
+The npm CLI additionally validates documents that declare a
+[native schema](../README.md#native-schemas-typescript-library-and-npm-cli).
+With no flags, it
 prints an acknowledgement for each valid input and reports failures on stderr.
 `-q` or `--quiet` suppresses acknowledgements. `--json` instead writes one
 JSON object per input to stdout in input order, including failures. Do not

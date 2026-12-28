@@ -16,7 +16,8 @@ import * as nodePath from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { ENCODING, SUFFIX, dumps, loads } from "./core.js";
-import type { ParseOptions } from "./parser.js";
+import { JPSchemaError } from "./schema.js";
+import { Parser, parseWithSchema, type ParseOptions } from "./parser.js";
 import type { JPObject } from "./values.js";
 import type { StringifyOptions } from "./writer.js";
 
@@ -55,13 +56,63 @@ export function toPath(path: PathLike): string {
  */
 export async function load(path: PathLike, options: LoadOptions = {}): Promise<JPObject> {
   const file = toPath(path);
-  return loads(await fsp.readFile(file, ENCODING), { ...options, filename: file });
+  const text = await fsp.readFile(file, ENCODING);
+  const parseOptions = {
+    ...options,
+    filename: file,
+  };
+  if (options.resolveSchema) return loads(text, parseOptions);
+
+  const parser = new Parser(text, parseOptions);
+  const reference = parser.readDirective();
+  if (!reference) return parser.parse();
+
+  const schema = schemaFile(file, reference);
+  let source: string;
+  try {
+    if (!(await fsp.stat(schema)).isFile()) throw new Error("expected a regular file");
+    source = decode(await fsp.readFile(schema));
+  } catch (error) {
+    throw schemaReadError(schema, error);
+  }
+  return parseWithSchema(parser, parseOptions, reference, source);
+}
+
+function schemaFile(file: string, reference: string): string {
+  if (!reference.endsWith(SUFFIX) || nodePath.isAbsolute(reference)) {
+    throw new JPSchemaError("expected a relative .jp schema path");
+  }
+  return nodePath.resolve(nodePath.dirname(file), reference);
+}
+
+function schemaReadError(path: string, error: unknown): JPSchemaError {
+  return new JPSchemaError(`cannot read schema ${path}: ${String(error)}`);
+}
+
+function decode(bytes: Uint8Array): string {
+  return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+}
+
+export function schemaResolver(file: string) {
+  return (reference: string): string => {
+    const schema = schemaFile(file, reference);
+    try {
+      if (!fs.statSync(schema).isFile()) throw new Error("expected a regular file");
+      return decode(fs.readFileSync(schema));
+    } catch (error) {
+      throw schemaReadError(schema, error);
+    }
+  };
 }
 
 /** Synchronous {@link load}. */
 export function loadSync(path: PathLike, options: LoadOptions = {}): JPObject {
   const file = toPath(path);
-  return loads(fs.readFileSync(file, ENCODING), { ...options, filename: file });
+  return loads(fs.readFileSync(file, ENCODING), {
+    ...options,
+    filename: file,
+    resolveSchema: options.resolveSchema ?? schemaResolver(file),
+  });
 }
 
 /**

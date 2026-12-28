@@ -7,8 +7,9 @@ import { parseArgs, type ParseArgsConfig } from "node:util";
 
 import { JPConfig } from "./config.js";
 import { ENCODING, JPError, loads } from "./core.js";
-import { writeAtomicSync } from "./files.js";
+import { schemaResolver, writeAtomicSync } from "./files.js";
 import { codecs, parseJson, toJson } from "./formats.js";
+import { schemaPaths } from "./schema.js";
 import { isPlainObject, type JPObject } from "./values.js";
 import { writeTyped, type StringifyOptions } from "./writer.js";
 import { version } from "./version.js";
@@ -268,6 +269,7 @@ ${FORMAT_HELP}`,
       const config = new JPConfig(read(file!, io));
       config.setPath(path!, values.raw ? input : parseJson(input!), "\0");
       const text = writeTyped(config.data);
+      if (schemaPaths.has(config.data)) parseInput(file!, text);
       if (values.write) writeAtomicSync(file!, text);
       else io.stdout(text);
       return 0;
@@ -430,7 +432,12 @@ function formatOptions(values: Values): StringifyOptions {
 
 /** Load a `.jp` file, or stdin when `path` is `-`. */
 function read(path: string, io: CliIO): JPObject {
-  return loads(path === "-" ? io.readStdin() : readText(path), {
+  return parseInput(path, path === "-" ? io.readStdin() : readText(path));
+}
+
+function parseInput(path: string, text: string): JPObject {
+  return loads(text, {
+    resolveSchema: schemaResolver(path),
     filename: path === "-" ? "<stdin>" : path,
     integers: "bigint",
   });

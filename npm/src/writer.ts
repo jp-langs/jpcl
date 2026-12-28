@@ -21,6 +21,8 @@
  * @module
  */
 
+import { interpretBare } from "./lexer.js";
+import { floatKeys, schemaPaths, sectionNames } from "./schema.js";
 import { JPEncodeError } from "./errors.js";
 import { isPlainObject } from "./values.js";
 
@@ -114,16 +116,22 @@ class Writer {
   document(mapping: object): string {
     const preamble: string[] = [];
     const blocks: string[] = [];
+    const sections = sectionNames.get(mapping);
+    const schema = schemaPaths.get(mapping);
+    if (schema) preamble.push(`~schema: ${this.formatString(schema)}`);
 
     for (const [key, value] of this.items(mapping)) {
-      if (isMapping(value)) {
+      if (isMapping(value) && (!sections || sections.has(key))) {
         const body = this.guard(value, () =>
-          this.items(value).map(([k, v]) => this.entry(k, v, 0)),
+          this.items(value).map(([k, v]) => this.entry(value, k, v, 0)),
         );
-        blocks.push([`[${this.formatKey(key)}]`, ...body].join("\n"));
+        const name = sections && typeof interpretBare(key, "bigint") !== "string"
+          ? this.formatString(key)
+          : this.formatKey(key);
+        blocks.push([`[${name}]`, ...body].join("\n"));
       } else {
         // Write root scalars first. A section header claims the keys that follow.
-        preamble.push(this.entry(key, value, 0));
+        preamble.push(this.entry(mapping, key, value, 0));
       }
     }
 
@@ -132,10 +140,11 @@ class Writer {
   }
 
   /** Render one `key: value` line (possibly spanning several lines). */
-  private entry(key: string, value: unknown, level: number): string {
+  private entry(parent: object, key: string, value: unknown, level: number): string {
     const prefix = `${this.indent.repeat(level)}${this.formatKey(key)}:`;
     if (value === null) return prefix;
-    return `${prefix} ${this.render(value, level, codePointLength(prefix) + 1)}`;
+    const column = codePointLength(prefix) + 1;
+    return `${prefix} ${this.render(value, level, column, floatKeys.get(parent)?.has(key))}`;
   }
 
   /** Render a key, quoting it only when it is not a bare word. */
@@ -164,7 +173,7 @@ class Writer {
   }
 
   /** Render any value; `column` is where it starts on the current line. */
-  private render(value: unknown, level: number, column: number): string {
+  private render(value: unknown, level: number, column: number, wasFloat = false): string {
     if (value === null || value === undefined) return "null";
     switch (typeof value) {
       case "boolean":
@@ -174,7 +183,7 @@ class Writer {
       case "bigint":
         return value.toString();
       case "number":
-        if (this.preserveFloats && Number.isFinite(value)) return formatFloat(value);
+        if ((this.preserveFloats || wasFloat) && Number.isFinite(value)) return formatFloat(value);
         return formatNumber(value);
     }
     if (isMapping(value)) return this.renderObject(value, level);
@@ -208,7 +217,7 @@ class Writer {
     return this.guard(mapping, () => {
       const items = this.items(mapping);
       if (!items.length) return "{}";
-      const body = items.map(([k, v]) => this.entry(k, v, level + 1)).join(",\n");
+      const body = items.map(([k, v]) => this.entry(mapping, k, v, level + 1)).join(",\n");
       return `{\n${body}\n${this.indent.repeat(level)}}`;
     });
   }
@@ -216,7 +225,10 @@ class Writer {
   /** Render `[...]`, inline when it fits on the line. */
   private renderArray(values: readonly unknown[], level: number, column: number): string {
     return this.guard(values, () => {
-      const parts = Array.from(values, (v) => this.render(v, level + 1, column));
+      const floats = floatKeys.get(values);
+      const parts = Array.from(values, (value, index) =>
+        this.render(value, level + 1, column, floats?.has(String(index))),
+      );
       if (!parts.length) return "[]";
       const inline = `[${parts.join(", ")}]`;
       if (!inline.includes("\n") && column + codePointLength(inline) <= this.width) {

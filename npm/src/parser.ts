@@ -27,6 +27,7 @@
  */
 
 import {
+  convertInteger,
   HEADER_END,
   KEY_END,
   VALUE_END,
@@ -35,6 +36,14 @@ import {
   repr,
   type IntegerMode,
 } from "./lexer.js";
+import {
+  compileSchema,
+  floatKeys,
+  JPSchemaError,
+  schemaPaths,
+  sectionNames,
+  type SchemaSyntax,
+} from "./schema.js";
 import { isPlainObject, setOwn, type JPObject, type JPValue } from "./values.js";
 
 /**
@@ -49,6 +58,8 @@ export type DuplicateKeys = "error" | "first" | "last";
 const DUPLICATE_POLICIES: readonly DuplicateKeys[] = ["error", "first", "last"];
 
 export interface ParseOptions {
+  /** Return the JPCL schema source for a document directive. */
+  resolveSchema?: (path: string) => string;
   /** Name used in error messages. */
   filename?: string | null;
   /**
@@ -69,12 +80,19 @@ export interface ParseOptions {
 export class Parser {
   private readonly lexer: Lexer;
   private readonly duplicateKeys: DuplicateKeys;
-  private readonly integers: IntegerMode;
+  private integers: IntegerMode;
   private depth = 0;
   /** Section paths opened by an explicit header, to detect `[a]` twice. */
   private readonly defined = new Set<string>();
 
-  constructor(text: string, options: ParseOptions = {}) {
+  private hasDirective = false;
+  readonly headers = new Map<string, boolean>();
+
+  constructor(
+    text: string,
+    options: ParseOptions = {},
+    private readonly syntax?: SchemaSyntax,
+  ) {
     const { filename = null, duplicateKeys = "error", integers = "auto" } = options;
     if (!DUPLICATE_POLICIES.includes(duplicateKeys)) {
       throw new RangeError(
@@ -87,6 +105,25 @@ export class Parser {
     this.lexer = new Lexer(text, filename);
     this.duplicateKeys = duplicateKeys;
     this.integers = integers;
+  }
+
+  readDirective(): string | undefined {
+    const { lexer } = this;
+    lexer.skipIgnorable();
+    if (!lexer.text.startsWith("~schema", lexer.pos)) return;
+    const start = lexer.pos;
+    const [key, value] = this.parseEntry(true);
+    if (key !== "~schema") {
+      lexer.pos = start;
+      return;
+    }
+    if (typeof value !== "string" || !value.trim() || /[\0\r\n]/.test(value)) {
+      throw lexer.error("expected a schema path", start);
+    }
+    this.consumeSeparator(null);
+    this.hasDirective = true;
+    this.integers = "bigint";
+    return value;
   }
 
   /** Parse the whole document and return its root object. */
@@ -118,6 +155,7 @@ export class Parser {
 
     const path: string[] = [];
     let pendingDot = false;
+    let quoted = false;
     while (true) {
       lexer.skipInline();
       let char = lexer.peek();
@@ -131,6 +169,7 @@ export class Parser {
         break;
       }
       if (char === '"' || char === "'") {
+        if (!path.length) quoted = true;
         path.push(lexer.scanString());
       } else {
         const segment = lexer.scanUntil(HEADER_END).trim();
@@ -163,6 +202,17 @@ export class Parser {
       throw lexer.error(`unexpected ${lexer.describeHere()} after section header`);
     }
 
+    const name = path[0]!;
+    if (this.syntax && !quoted && name === "string" && path.length === 1) {
+      if (this.syntax.section) throw lexer.error("duplicate [string] rule", start);
+      this.syntax.section = {};
+      return this.syntax.section;
+    }
+
+    if (this.hasDirective) {
+      const stringName = quoted || typeof interpretBare(name, "bigint") === "string";
+      this.headers.set(name, stringName && this.headers.get(name) !== false);
+    }
     return this.openSection(root, path, start);
   }
 
@@ -199,12 +249,15 @@ export class Parser {
   // Entries
 
   /** Parse `key: value` and return `[key, value, keyPosition]`. */
-  private parseEntry(): [string, JPValue, number] {
+  private parseEntry(readingDirective = false): [string, JPValue, number] {
     const { lexer } = this;
     lexer.skipInline();
     const keyPos = lexer.pos;
     const key = this.parseKey();
 
+    if (key === "~schema" && lexer.text[keyPos] === "~" && !readingDirective) {
+      throw lexer.error("~schema must appear once at the start of the document", keyPos);
+    }
     lexer.skipInline();
     if (lexer.peek() !== ":") {
       throw lexer.error(`expected ':' after key ${repr(key)}, found ${lexer.describeHere()}`);
@@ -335,6 +388,14 @@ export class Parser {
 
   /** Insert `key` into `target`, applying the duplicate-key policy. */
   private store(target: JPObject, key: string, value: JPValue, keyPos: number): void {
+    const quote = this.lexer.text[keyPos];
+    if (this.syntax && key.endsWith("?") && quote !== '"' && quote !== "'") {
+      key = key.slice(0, -1).trimEnd();
+      if (!key) throw this.lexer.error("empty optional key", keyPos);
+      const keys = this.syntax.optional.get(target) ?? new Set<string>();
+      keys.add(key);
+      this.syntax.optional.set(target, keys);
+    }
     if (Object.hasOwn(target, key)) {
       if (this.duplicateKeys === "error") {
         throw this.lexer.error(`duplicate key ${repr(key)}`, keyPos);
@@ -350,6 +411,54 @@ export class Parser {
  *
  * @throws {JPDecodeError} If the document is malformed.
  */
-export function parse(text: string, options?: ParseOptions): JPObject {
-  return new Parser(text, options).parse();
+export function parse(text: string, options: ParseOptions = {}): JPObject {
+  const parser = new Parser(text, options);
+  const path = parser.readDirective();
+  if (!path) return parser.parse();
+  if (!options.resolveSchema) {
+    throw new JPSchemaError(`${options.filename ?? "<input>"}: provide resolveSchema for ${path}`);
+  }
+  return parseWithSchema(parser, options, path, options.resolveSchema(path));
+}
+
+export function parseWithSchema(
+  parser: Parser,
+  options: ParseOptions,
+  path: string,
+  source: string,
+): JPObject {
+  const syntax: SchemaSyntax = { optional: new WeakMap() };
+  const schema = new Parser(source, {
+    filename: path,
+    integers: "bigint",
+  }, syntax).parse();
+  const check = compileSchema(
+    schema,
+    path,
+    options.filename ?? "<input>",
+    syntax,
+    parser.headers,
+  );
+
+  const data = parser.parse();
+  check(data, "");
+  restoreNumbers(data, options.integers ?? "auto");
+  schemaPaths.set(data, path);
+  if (syntax.section) sectionNames.set(data, new Set(parser.headers.keys()));
+  return data;
+}
+
+function restoreNumbers(container: JPObject | JPValue[], mode: IntegerMode): void {
+  const entries = Object.entries(container);
+  for (const [key, value] of entries) {
+    if (typeof value === "bigint") {
+      setOwn(container, key, convertInteger(value, mode));
+    } else if (typeof value === "number" && Number.isInteger(value)) {
+      const keys = floatKeys.get(container) ?? new Set<string>();
+      keys.add(key);
+      floatKeys.set(container, keys);
+    } else if (value !== null && typeof value === "object") {
+      restoreNumbers(value, mode);
+    }
+  }
 }

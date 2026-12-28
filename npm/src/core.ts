@@ -15,6 +15,7 @@ import { parse, type ParseOptions } from "./parser.js";
 import { dumps as write, type StringifyOptions } from "./writer.js";
 import type { JPObject } from "./values.js";
 
+export { JPSchemaError } from "./schema.js";
 export { JPDecodeError, JPEncodeError, JPError } from "./errors.js";
 export { MAX_DEPTH, type DuplicateKeys, type ParseOptions } from "./parser.js";
 export type { IntegerMode } from "./lexer.js";
